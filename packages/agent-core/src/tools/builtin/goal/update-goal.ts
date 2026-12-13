@@ -62,8 +62,6 @@ export class UpdateGoalTool implements BuiltinTool<UpdateGoalToolInput> {
           // provider request ends with a user message after the UpdateGoal tool
           // result. Anthropic-compatible providers reject trailing assistant
           // messages as unsupported prefill.
-          // When memory tools are active, the same goal_completion reminder also
-          // asks the model whether optional vault cleanup is warranted (never auto-deletes).
           if (completed === null) {
             return {
               output:
@@ -72,9 +70,7 @@ export class UpdateGoalTool implements BuiltinTool<UpdateGoalToolInput> {
             };
           }
           this.agent.context.appendSystemReminder(
-            buildGoalCompletionSummaryPrompt(completed, {
-              includeMemoryCleanup: memoryCleanupReminderEnabled(this.agent),
-            }),
+            buildGoalCompletionSummaryPrompt(completed),
             {
               kind: 'system_trigger',
               name: GOAL_COMPLETION_REMINDER_NAME,
@@ -104,16 +100,4 @@ export class UpdateGoalTool implements BuiltinTool<UpdateGoalToolInput> {
       },
     };
   }
-}
-
-/**
- * Memory cleanup guidance must only appear when `nori_memory_remove` is actually
- * callable. Prefer the live tool list; fall back to the provider when tools are
- * unavailable (e.g. unit stubs that only inject `obsidianMemory`).
- */
-function memoryCleanupReminderEnabled(agent: Agent): boolean {
-  if (agent.obsidianMemory === undefined) return false;
-  const tools = agent.tools?.data();
-  if (tools === undefined) return true;
-  return tools.some((tool) => tool.name === 'nori_memory_remove' && tool.active);
 }

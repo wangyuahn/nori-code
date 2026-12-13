@@ -12,6 +12,7 @@ export const DEPARTMENT_ASSIGNED_TASK_KEY = 'department_assigned_task';
 export const DEPARTMENT_ASSIGNED_AT_KEY = 'department_assigned_at';
 export const DEPARTMENT_TEAM_REPORT_KEY = 'department_team_report';
 export const DEPARTMENT_LAST_TURN_SKIP_KEY = 'department_last_turn_skip';
+export const TASK_SESSION_DESCRIPTION_KEY = 'task_description';
 
 export const DEFAULT_MOUNT_MEMBER_ROLE = 'member';
 export const DEFAULT_MOUNT_MEMBER_MANDATE = 'Member mounted on the conversation map.';

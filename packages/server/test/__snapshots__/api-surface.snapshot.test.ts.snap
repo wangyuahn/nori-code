@@ -231,18 +231,6 @@ exports[`API surface snapshot > matches the documented v1 route table and meta e
     ],
     [
       "GET",
-      "/api/v1/vault/notes",
-    ],
-    [
-      "GET",
-      "/api/v1/vault/notes/{note_id}",
-    ],
-    [
-      "GET",
-      "/api/v1/vault/search",
-    ],
-    [
-      "GET",
       "/api/v1/workspaces",
     ],
     [
@@ -259,7 +247,7 @@ exports[`API surface snapshot > matches the documented v1 route table and meta e
     ],
     [
       "PATCH",
-      "/api/v1/vault/notes/{note_id}",
+      "/api/v1/sessions/{session_id}/messages/{message_id}",
     ],
     [
       "PATCH",
@@ -408,6 +396,10 @@ exports[`API surface snapshot > matches the documented v1 route table and meta e
     [
       "POST",
       "/api/v1/sessions/{session_id}/terminals/{tail}",
+    ],
+    [
+      "POST",
+      "/api/v1/sessions/manager",
     ],
     [
       "POST",

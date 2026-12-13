@@ -1978,8 +1978,6 @@ kbd {
 .sound-preview { display: grid; width: 25px; height: 25px; flex: none; place-items: center; padding: 0; border: 1px solid var(--nori-border); border-radius: 4px; color: var(--nori-text-secondary); background: var(--nori-control); cursor: pointer; }
 .sound-preview:hover:not(:disabled) { color: var(--nori-cyan); border-color: var(--nori-border-active); }
 .sound-preview:disabled { opacity: .4; cursor: default; }
-.memory-mode { display: inline-flex; max-width: 220px; align-items: center; padding: 5px 8px; border: 1px solid var(--nori-border); border-radius: 6px; color: var(--nori-text-secondary); background: var(--nori-bg); font-size: calc(9px * var(--nori-ui-font-scale)); line-height: 1.4; text-align: right; }
-.memory-mode.vector { color: var(--nori-cyan); border-color: color-mix(in srgb, var(--nori-cyan) 32%, var(--nori-border)); background: color-mix(in srgb, var(--nori-cyan) 7%, var(--nori-bg)); }
 .theme-segment { display: flex; padding: 3px; border: 1px solid var(--nori-border); border-radius: 9px; background: var(--nori-bg); }
 .theme-segment button { display: flex; align-items: center; gap: 5px; padding: 6px 9px; border: 0; border-radius: 6px; color: var(--nori-text-muted); background: transparent; cursor: pointer; font-size: calc(10px * var(--nori-ui-font-scale)); }
 .theme-segment button.active { color: var(--nori-text); background: var(--nori-surface-raised); box-shadow: 0 1px 4px rgba(0,0,0,.14); }
@@ -2006,7 +2004,6 @@ kbd {
   .settings-notice .btn { grid-column: 2; justify-self: start; }
   .setting-row { align-items: flex-start; flex-direction: column; gap: 10px; }
   .setting-action, .settings-control, .settings-memory-control, .settings-model-input { width: 100%; max-width: none; }
-  .memory-mode { max-width: none; text-align: left; }
   .theme-segment { width: 100%; }
   .theme-segment button { flex: 1; justify-content: center; }
   .settings-actions { align-items: stretch; flex-direction: column; }
@@ -2739,76 +2736,7 @@ kbd {
 .chat-send-btn svg { display: block; flex: none; }
 
 /* Vault full-document layout */
-.vault-browser { display: grid; gap: 14px; width: 100%; }
-.vault-folder-tabs { display: flex; flex-wrap: wrap; gap: 7px; }
-.vault-note-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
-.vault-note-card {
-  display: grid;
-  min-width: 0;
-  min-height: 132px;
-  gap: 9px;
-  padding: 14px;
-  color: var(--nori-text-secondary);
-  text-align: left;
-}
-.vault-note-card-open {
-  display: grid;
-  min-width: 0;
-  gap: 9px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.vault-note-card-edit {
-  justify-self: start;
-  min-height: 28px;
-  padding: 4px 8px;
-  font-size: calc(10px * var(--nori-ui-font-scale));
-}
-.vault-note-card:hover { border-color: var(--nori-border-active); background: var(--nori-surface-hover); }
-.vault-note-card-heading { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 8px; }
-.vault-note-card-heading strong { overflow: hidden; color: var(--nori-text); text-overflow: ellipsis; white-space: nowrap; font-size: calc(12px * var(--nori-ui-font-scale)); }
-.vault-note-type { display: inline-flex; width: fit-content; flex: none; padding: 3px 6px; border-radius: 5px; font-size: calc(9px * var(--nori-ui-font-scale)); }
-.vault-note-preview {
-  display: -webkit-box;
-  overflow: hidden;
-  line-height: 1.55;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
-  font-size: calc(10px * var(--nori-ui-font-scale));
-}
-.vault-note-card time, .vault-note-date { color: var(--nori-text-muted); font-size: calc(9px * var(--nori-ui-font-scale)); }
-.vault-note-detail { display: grid; gap: 12px; width: 100%; padding: 18px; }
-.vault-note-toolbar { display: flex; align-items: center; gap: 8px; }
-.vault-note-detail h2 { color: var(--nori-text); font-size: calc(19px * var(--nori-ui-font-scale)); }
-.vault-note-field { display: grid; gap: 6px; color: var(--nori-text-muted); font-size: calc(10px * var(--nori-ui-font-scale)); }
-.vault-note-editor { min-height: 240px; resize: vertical; font: calc(12px * var(--nori-ui-font-scale))/1.6 var(--nori-font-mono); }
-.vault-note-content {
-  min-height: 240px;
-  padding-top: 14px;
-  border-top: 1px solid var(--nori-border);
-  color: var(--nori-text-secondary);
-  font: calc(12px * var(--nori-ui-font-scale))/1.72 var(--nori-font-ui);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.vault-related-notes { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--nori-border); }
-.vault-related-notes > header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
-.vault-related-notes > header strong { color: var(--nori-text); font-size: calc(11px * var(--nori-ui-font-scale)); }
-.vault-related-notes > header span { color: var(--nori-text-muted); font-size: calc(9px * var(--nori-ui-font-scale)); }
-.vault-related-notes > div { display: grid; gap: 5px; }
-.vault-related-notes button { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 9px; border: 1px solid var(--nori-border); border-radius: 5px; background: var(--nori-bg); color: var(--nori-text-secondary); text-align: left; cursor: pointer; }
-.vault-related-notes button:hover { border-color: var(--nori-border-active); background: var(--nori-surface-hover); }
-.vault-related-notes button > span { display: grid; min-width: 0; gap: 2px; }
-.vault-related-notes button strong, .vault-related-notes button small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.vault-related-notes button strong { color: var(--nori-text); font-size: calc(10px * var(--nori-ui-font-scale)); }
-.vault-related-notes button small { color: var(--nori-text-muted); font: calc(8px * var(--nori-ui-font-scale)) var(--nori-font-mono); }
-.vault-related-notes button i { flex: none; color: var(--nori-cyan); font-size: calc(8px * var(--nori-ui-font-scale)); font-style: normal; }
-.vault-note-state { padding: 18px; color: var(--nori-text-muted); text-align: center; }
-.vault-note-state.error, .provider-warning { color: var(--nori-danger); }
+.provider-warning { color: var(--nori-danger); }
 .provider-warning { padding: 8px 10px; border: 1px solid var(--nori-danger-dim); border-radius: 7px; background: var(--nori-danger-dim); font-size: calc(10px * var(--nori-ui-font-scale)); }
 .settings-url-input { width: min(320px, 38vw); }
 
@@ -2818,7 +2746,6 @@ kbd {
   .composer-model-controls { flex-wrap: wrap; }
   .model-select { width: min(164px, 48vw); }
   .thinking-select { width: 100px; }
-  .vault-note-list { grid-template-columns: 1fr; }
   .settings-url-input { width: 100%; }
 }
 
@@ -2977,12 +2904,10 @@ kbd {
 .approval-dock-header small { min-width: 18px; padding: 2px 5px; border-radius: 5px; background: var(--nori-warning-dim); text-align: center; font-size: calc(8px * var(--nori-ui-font-scale)); }
 .approval-layout-switch { display: flex; padding: 2px; border: 1px solid var(--nori-border); border-radius: 5px; }
 .approval-layout-switch button,
-.approval-pager button,
-.vault-graph-controls button { display: grid; width: 27px; height: 25px; place-items: center; border: 0; border-radius: 4px; color: var(--nori-text-muted); background: transparent; cursor: pointer; }
+.approval-pager button { display: grid; width: 27px; height: 25px; place-items: center; border: 0; border-radius: 4px; color: var(--nori-text-muted); background: transparent; cursor: pointer; }
 .approval-layout-switch button:hover,
 .approval-layout-switch button.active,
-.approval-pager button:hover,
-.vault-graph-controls button:hover { color: var(--nori-text); background: var(--nori-control-hover); }
+.approval-pager button:hover:hover { color: var(--nori-text); background: var(--nori-control-hover); }
 .approval-dock .approval-panel { height: auto; max-height: 42vh; padding: 8px; overflow-y: auto; }
 .approval-dock-compact .approval-panel { overflow: hidden; }
 .approval-dock .approval-card { padding: 10px 12px; }
@@ -3061,6 +2986,13 @@ kbd {
 .message-rewind-btn:focus-visible { opacity: 1; }
 .message-rewind-btn:hover { color: var(--nori-text); background: var(--nori-control-hover); }
 .message-rewind-btn:disabled { opacity: .42; cursor: default; }
+.message-edit { display: grid; gap: 7px; margin-top: 6px; }
+.message-edit textarea { width: 100%; min-height: 76px; resize: vertical; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--nori-border-strong); border-radius: 6px; color: var(--nori-text); background: var(--nori-bg); font: inherit; font-size: calc(12px * var(--nori-ui-font-scale)); line-height: 1.5; }
+.message-edit > div { display: flex; justify-content: flex-end; gap: 6px; }
+.message-edit button { display: inline-flex; min-height: 28px; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid var(--nori-border); border-radius: 5px; color: var(--nori-text-secondary); background: var(--nori-control); cursor: pointer; font: inherit; font-size: calc(10px * var(--nori-ui-font-scale)); }
+.message-edit button:last-child { border-color: var(--nori-border-active); color: var(--nori-text); }
+.message-edit button:disabled { opacity: .5; cursor: default; }
+.message-edit p { margin: 0; color: var(--nori-danger); font-size: calc(10px * var(--nori-ui-font-scale)); }
 .chat-rewind-status { display: flex; min-height: 30px; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--nori-border); border-radius: 6px; color: var(--nori-text-secondary); background: var(--nori-control); font-size: calc(9px * var(--nori-ui-font-scale)); }
 .chat-rewind-status.error { border-color: color-mix(in srgb, var(--nori-danger) 48%, var(--nori-border)); color: var(--nori-danger); }
 .chat-rewind-status > span:nth-child(2) { min-width: 0; flex: 1; }
@@ -3076,9 +3008,8 @@ kbd {
   flex-direction: column;
   background: var(--nori-bg);
 }
-.sidebar-files-panel { width: 100%; min-width: 0; min-height: 0; height: 100%; }
-.sidebar-files-panel .file-explorer { width: 100%; min-width: 0; border: 0; background: transparent; }
-.sidebar-files-panel .file-explorer-header { padding-inline: 12px; }
+.inspector-tool-page .file-explorer { background: transparent; }
+.inspector-tool-page .file-explorer-header { padding-inline: 12px; }
 .file-explorer-header,
 .file-preview-header {
   display: flex;
@@ -3208,7 +3139,6 @@ kbd {
 .markdown-view img { max-width: 100%; height: auto; }
 .markdown-view .katex { color: var(--nori-text); font-size: 1.02em; }
 .markdown-view .katex-display { max-width: 100%; margin: 1em 0; padding: .15em 0; overflow-x: auto; overflow-y: hidden; }
-.vault-note-content.markdown-view { white-space: normal; }
 
 .folder-picker-backdrop {
   position: fixed;
@@ -3269,36 +3199,10 @@ kbd {
   .folder-picker-footer > div { justify-content: flex-end; }
 }
 
-.vault-graph {
-  position: relative;
-  min-height: 560px;
-  height: min(68vh, 760px);
-  overflow: hidden;
-  border: 1px solid var(--nori-border);
-  border-radius: 7px;
-  background: var(--nori-bg);
-}
-.vault-graph svg { display: block; touch-action: none; }
-.vault-graph-pan-surface { fill: transparent; cursor: grab; }
-.vault-graph-pan-surface:active { cursor: grabbing; }
-.vault-graph-links line { stroke: var(--nori-border-active); stroke-width: 1; opacity: .65; }
-.vault-graph-nodes g { outline: none; cursor: grab; }
-.vault-graph-nodes g:active { cursor: grabbing; }
-.vault-graph-nodes g:hover .vault-graph-node-ring,
-.vault-graph-nodes g:focus .vault-graph-node-ring { opacity: .75; }
-.vault-graph-node-ring { fill: none; stroke-width: 2; opacity: .2; }
-.vault-graph-nodes text { fill: var(--nori-text-secondary); font: calc(10px * var(--nori-ui-font-scale)) var(--nori-font); pointer-events: none; }
-.vault-graph-legend { position: absolute; z-index: 2; top: 10px; left: 10px; display: flex; gap: 11px; padding: 6px 8px; border: 1px solid var(--nori-border); border-radius: 5px; background: color-mix(in srgb, var(--nori-bg-elevated) 92%, transparent); color: var(--nori-text-muted); font-size: calc(9px * var(--nori-ui-font-scale)); }
-.vault-graph-legend span { display: flex; align-items: center; gap: 4px; }
-.vault-graph-legend i { width: 7px; height: 7px; border-radius: 50%; }
-.vault-graph-controls { position: absolute; z-index: 3; top: 10px; right: 10px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--nori-border); border-radius: 5px; background: var(--nori-bg-elevated); }
-.vault-graph-controls button:last-child { width: 34px; font-size: calc(8px * var(--nori-ui-font-scale)); }
 
 @media (max-width: 720px) {
   .approval-dock, .question-dock { width: calc(100% - 20px); }
   .question-options { grid-template-columns: 1fr; }
-  .vault-graph { min-height: 430px; }
-  .vault-graph-legend { flex-wrap: wrap; right: 10px; }
 }
 
 /* SubAgent preview */
@@ -3974,13 +3878,6 @@ kbd {
 .account-tabs button:hover, .account-tabs button.active { color: var(--nori-text); }
 .account-tabs button.active::after { position: absolute; right: 0; bottom: -1px; left: 0; height: 2px; border-radius: 2px 2px 0 0; background: var(--nori-cyan); content: ''; }
 .account-content { min-width: 0; padding-top: 18px; }
-.account-memory-toolbar { display: flex; min-height: 46px; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
-.account-memory-toolbar > div:first-child { display: grid; gap: 2px; }
-.account-memory-toolbar strong { color: var(--nori-text); font-size: calc(12px * var(--nori-ui-font-scale)); }
-.account-memory-toolbar span { color: var(--nori-text-muted); font-size: calc(9px * var(--nori-ui-font-scale)); }
-.account-memory-modes { display: flex; gap: 3px; padding: 2px; border: 1px solid var(--nori-border); border-radius: 7px; background: var(--nori-control); }
-.account-memory-modes button { display: flex; min-height: 26px; align-items: center; gap: 5px; padding: 3px 8px; border: 0; border-radius: 5px; color: var(--nori-text-muted); background: transparent; cursor: pointer; font-size: calc(9px * var(--nori-ui-font-scale)); }
-.account-memory-modes button.active { color: var(--nori-text); background: var(--nori-control-active); }
 
 .codex-layout .chat-messages { padding: 22px max(var(--chat-content-gutter), calc((100% - var(--chat-content-max-width)) / 2)) 20px; }
 .codex-layout .chat-message-assistant,
@@ -4217,7 +4114,6 @@ kbd {
 @media (max-width: 760px) {
   .window-controls { display: none; }
   .account-heading { align-items: flex-start; }
-  .account-memory-toolbar { align-items: flex-start; flex-direction: column; }
   .codex-layout .chat-input { min-height: 42px; }
 }
 
@@ -4837,7 +4733,7 @@ kbd {
 /* 输入框上方的 Goal / Todo 条：实心底和强边框，避免和消息区融成一块看不出的遮罩。 */
 .composer-context-strip {
   margin: 0 0 8px;
-  border: 1px solid var(--nori-border);
+  border: 1px solid var(--nori-border-strong);
   border-radius: 12px;
   background: var(--nori-surface-raised);
   overflow: hidden;
@@ -5000,6 +4896,7 @@ kbd {
 }
 .inspector-launcher-dock .inspector-tool-menu { top: 32px; right: 0; }
 .inspector-tool-menu button small { margin-left: auto; color: var(--nori-text-muted); font-size: calc(8px * var(--nori-ui-font-scale)); }
+.inspector-tool-menu { max-height: calc(100dvh - 160px); overflow-y: auto; }
 /* 打开态：四角都是圆角的浮层卡片（Claude 的面板风格）。 */
 .workspace-chat-layout .inspector-stage,
 .workspace-chat-layout .inspector-stage.open {
@@ -5039,11 +4936,25 @@ kbd {
   top: auto;
   right: auto;
   bottom: auto;
-  width: 5px;
-  flex: 0 0 5px;
+  width: 10px;
+  flex: 0 0 10px;
+  touch-action: none;
   /* 手柄和工具卡片一样上下留 10px：高亮描边跟着手柄走，不超出卡片上下边缘。 */
   margin: 10px 0;
   cursor: ew-resize;
+}
+@container workspace-chat (max-width: 730px) {
+  .workspace-chat-layout .workspace-inspector.inspector-view-open {
+    position: absolute !important;
+    inset: 0 0 0 auto !important;
+    width: min(100%, var(--inspector-panel-width));
+    max-width: 100%;
+    padding: 6px;
+    z-index: 26;
+  }
+  .workspace-chat-layout .workspace-inspector.inspector-view-open.inspector-expanded { width: 100%; max-width: 100%; }
+  .workspace-chat-layout:has(.inspector-view-open) > .chat-view { width: 100%; }
+  .workspace-chat-layout:has(.inspector-view-open) > .workspace-inspector-resizer { display: none; }
 }
 /* ===== 工作分组：连续的思考 + 工具调用收在一个框里，输出文本自己成段 ===== */
 .chat-work-group {

@@ -115,6 +115,14 @@ export interface Session {
     context_limit: number;
     turn_count: number;
   };
+  usage_by_day?: Array<{
+    date: string;
+    model: string;
+    input_tokens: number;
+    output_tokens: number;
+    cache_read_tokens: number;
+    cache_creation_tokens: number;
+  }>;
   archived?: boolean;
 }
 
@@ -510,24 +518,6 @@ export interface PhaseStatus {
   phase: 'plan' | 'implement' | 'review' | 'idle';
   step: number;
   mode?: string;
-}
-
-export interface Note {
-  title: string;
-  type: 'analysis' | 'decision' | 'task' | 'review';
-  folder: string;
-  preview: string;
-  date: string;
-  path: string;
-  content?: string;
-  links?: string[];
-  tags?: string[];
-  /** Write/create instant as ISO-8601 UTC from note frontmatter. */
-  created_at?: string;
-  /** Last modification instant as ISO-8601 UTC from frontmatter or file mtime. */
-  updated_at?: string;
-  /** Opaque version of the raw Markdown file, used for optimistic Vault saves. */
-  content_hash?: string;
 }
 
 /**
@@ -1005,40 +995,6 @@ export function createClient(
         },
       ),
     },
-    // --- Vault ---
-    vault: {
-      search: (q: string, types?: string[], signal?: AbortSignal) =>
-        request<Note[]>(
-          '/vault/search',
-          { q, ...(types ? { types: types.join(',') } : {}) },
-          { signal },
-        ),
-      list: (type?: string, signal?: AbortSignal) =>
-        request<Note[]>('/vault/notes', type ? { type } : {}, { signal }),
-      get: (noteId: string, signal?: AbortSignal) =>
-        request<Note & { content: string } | null>(
-          `/vault/notes/${encodeURIComponent(noteId)}`,
-          undefined,
-          { signal },
-        ),
-      update: (
-        noteId: string,
-        patch: {
-          title?: string;
-          content?: string;
-          tags?: string[];
-          expected_updated_at?: string;
-          expected_content_hash?: string;
-        },
-        signal?: AbortSignal,
-      ) =>
-        request<Note & { content: string }>(
-          `/vault/notes/${encodeURIComponent(noteId)}`,
-          undefined,
-          { method: 'PATCH', body: patch, signal },
-        ),
-    },
-
     // --- Phase ---
     phase: {
       status: (signal?: AbortSignal) =>
@@ -1047,6 +1003,7 @@ export function createClient(
 
     // --- Sessions ---
     sessions: {
+      ensureManager: () => request<Session>('/sessions/manager', undefined, { method: 'POST' }),
       create: (options: SessionCreateOptions) =>
         request<Session>(
           '/sessions',
@@ -1095,6 +1052,13 @@ export function createClient(
           before_id: params?.before_id,
           page_size: params?.page_size,
         }),
+
+      editMessage: (id: string, messageId: string, text: string, agentId?: string) =>
+        request<{ messages: Message[] }>(
+          `/sessions/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`,
+          undefined,
+          { method: 'PATCH', body: { text, agent_id: agentId } },
+        ),
 
       getDepartmentChat: (id: string, agentId: string) =>
         request<SessionAgentChatResponse>(`/sessions/${encodeURIComponent(id)}/agents/${encodeURIComponent(agentId)}/chat`),
@@ -1281,7 +1245,7 @@ export function createClient(
               depth: 1,
               limit: 500,
               show_hidden: true,
-              follow_gitignore: true,
+              follow_gitignore: false,
               include_git_status: true,
               exclude_globs: ['**/.git/**', '**/node_modules/**', '**/dist/**', '**/build/**'],
             },

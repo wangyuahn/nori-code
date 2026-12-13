@@ -30,6 +30,7 @@ import {
   readSessionTags,
 } from '../../session/mount-metadata';
 import { withMountTreeMutation } from '../../session/mount-mutation';
+import { assertMutableTaskSession } from '../../session/manager';
 import {
   type CompactSessionRequest,
   type CompactSessionResponse,
@@ -461,6 +462,14 @@ export class SessionService extends Disposable implements ISessionService {
     return session;
   }
 
+  async ensureManager(): Promise<Session> {
+    const summary = await this.core.rpc.ensureManagerSession({});
+    const meta = await this.tryGetMeta(summary.id);
+    const session = this._patchSessionStatus(toProtocolSession(summary, meta));
+    const flags = await this.core.rpc.getExperimentalFeatures({});
+    return { ...session, metadata: { ...session.metadata, legacy_collaboration: flags.some(flag => flag.id === 'legacy_collaboration' && flag.enabled) } };
+  }
+
   async list(query: SessionListQuery): Promise<PageResponse<Session>> {
     const corePayload: ListSessionsPayload = {
       workDir: query.workDir,
@@ -697,6 +706,7 @@ export class SessionService extends Disposable implements ISessionService {
   }
 
   async updateIdentity(id: string, input: SessionIdentityUpdate): Promise<Session> {
+    assertMutableTaskSession(id);
     await this.requireSummary(id);
     await this.core.rpc.resumeSession({ sessionId: id });
     await this.core.rpc.updateSessionIdentity({
@@ -710,6 +720,7 @@ export class SessionService extends Disposable implements ISessionService {
   }
 
   async unmount(id: string): Promise<Session> {
+    assertMutableTaskSession(id);
     return this.withMountMutation(() => this.unmountUnlocked(id));
   }
 
@@ -792,6 +803,7 @@ export class SessionService extends Disposable implements ISessionService {
     input: SessionMount,
     reason: 'mount' | 'remount',
   ): Promise<Session> {
+    assertMutableTaskSession(id);
     if (input.parent_session_id === id) {
       throw new SessionMountCycleError(id, input.parent_session_id);
     }
@@ -1667,6 +1679,7 @@ export class SessionService extends Disposable implements ISessionService {
   }
 
   async delete(id: string): Promise<{ deleted: true }> {
+    assertMutableTaskSession(id);
     return this.withMountMutation(async () => {
       const all = await this.core.rpc.listSessions({ includeArchive: true });
       const summary = all.find((session) => session.id === id);

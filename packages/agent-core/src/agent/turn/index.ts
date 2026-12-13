@@ -50,7 +50,6 @@ import { budgetToolResultForModel } from './tool-result-budget';
 import {
   type NoriReviewActivity,
   type NoriReviewGateDecision,
-  type NoriWorkflowConfig,
   decideNoriWorkflowGate,
   type NoriWorkflowActivity,
   type NoriWorkflowGateDecision,
@@ -69,6 +68,7 @@ interface BufferedSteer {
 }
 
 export interface TurnEndResult {
+  readonly finalText?: string;
   readonly event: TurnEndedEvent;
   readonly stopReason?: LoopTurnStopReason;
   readonly blockedByUserPromptHook?: boolean;
@@ -148,8 +148,6 @@ export class TurnFlow {
   private readonly stepFailureByTurn = new Map<number, LoopTurnInterruptedEvent>();
   private currentStep = 0;
 
-  /** NORI: note types written during the current phase (for phase-switch gate). */
-  private noriNotesThisPhase = new Set<string>();
   /** NORI: last known nori phase name, used to detect phase transitions. */
   private noriLastPhase: string | undefined;
   /** NORI: phase at the start of the current step, used to detect phase transitions. */
@@ -164,8 +162,6 @@ export class TurnFlow {
   private turnTestFilesCreated = 0;
   private turnShellCommandCount = 0;
   private turnVerificationCommandCount = 0;
-  private turnMemorySearchCount = 0;
-  private turnMemoryWriteCount = 0;
   private turnDelegationCount = 0;
   private turnUserPromptText = '';
   private pendingNoriWorkflowGateContinuation = false;
@@ -295,6 +291,12 @@ export class TurnFlow {
     const turnId = this.allocateTurnId();
     const controller = new AbortController();
     const promise = this.turnWorker(turnId, input, origin, controller.signal);
+    if (this.agent.taskAgent) {
+      void promise.then(
+        result => this.agent.subagentHost?.deliverTaskCapsule(result),
+        () => this.agent.subagentHost?.deliverTaskCapsule(undefined),
+      ).catch(error => this.agent.log.error('Task capsule delivery failed', { error }));
+    }
     const firstRequest = createControlledPromise<void>();
     this.activeTurn = {
       turnId,
@@ -696,6 +698,7 @@ export class TurnFlow {
     standalone: boolean,
   ): Promise<TurnEndResult> {
     this.currentStep = 0;
+    this.capsuleParts = [];
     this.stepToolCallKeys.clear();
     this.toolCallDupType.clear();
     this.turnToolNames = [];
@@ -704,15 +707,12 @@ export class TurnFlow {
     this.turnTestFilesCreated = 0;
     this.turnShellCommandCount = 0;
     this.turnVerificationCommandCount = 0;
-    this.turnMemorySearchCount = 0;
-    this.turnMemoryWriteCount = 0;
     this.turnDelegationCount = 0;
     this.turnUserPromptText = contentPartsText(input);
     this.pendingNoriWorkflowGateContinuation = false;
     this.noriWorkflowGateContinuationCounts = new Map<string, number>();
     if (this.agent.noriWorkflow !== undefined && origin.kind === 'user') {
       this.noriLastPhase = 'discuss';
-      this.noriNotesThisPhase.clear();
     }
     const telemetryMode = this.telemetryMode();
     this.telemetryModeByTurn.set(turnId, telemetryMode);
@@ -804,6 +804,7 @@ export class TurnFlow {
       mode: this.telemetryModeByTurn.get(turnId) ?? this.telemetryMode(),
       ...this.requestProtocolProps(),
     });
+    const finalText = this.agent.taskAgent ? this.capsuleParts.join('').trim() : undefined;
     this.agent.emitEvent(ended);
     // Release the active turn in the same frame as turn.ended for a standalone
     // turn, so the session is observably idle the instant turn.ended fires.
@@ -830,7 +831,7 @@ export class TurnFlow {
     this.currentStepByTurn.delete(turnId);
     this.interruptedTelemetryTurnIds.delete(turnId);
     this.stepFailureByTurn.delete(turnId);
-    return { event: ended, stopReason: completedStopReason, blockedByUserPromptHook };
+    return { event: ended, stopReason: completedStopReason, blockedByUserPromptHook, finalText };
   }
 
   private async applyUserPromptHook(
@@ -925,6 +926,14 @@ export class TurnFlow {
           },
           hooks: {
             beforeStep: async ({ signal: stepSignal }) => {
+              const context = this.agent.context;
+              if (context.managerContext) {
+                try {
+                  await context.managerContext.reload(context.history);
+                } catch (error) {
+                  this.agent.log.warn('Ignoring invalid manager context edit', { error });
+                }
+              }
               this.agent.microCompaction.detect();
               await this.agent.fullCompaction.beforeStep(stepSignal);
               // Flush steered messages (background-task / cron notifications,
@@ -1024,8 +1033,6 @@ export class TurnFlow {
               // or implement→review) and the model is done with the current
               // step, stop the turn so the goal driver starts a fresh turn
               // with the new phase's rules and context.
-              // Before allowing the switch, check that all required note
-              // types have been written for the current phase.
               if (
                 stopReason !== 'tool_use' &&
                 !stopForGoalBudget &&
@@ -1034,14 +1041,6 @@ export class TurnFlow {
                 this.noriLastPhase !== undefined &&
                 this.noriLastPhase !== this.noriPhaseAtStepStart
               ) {
-                const noteHint = this.checkNoriNoteRules(
-                  this.agent.noriWorkflow,
-                  this.noriPhaseAtStepStart,
-                );
-                if (noteHint !== null) {
-                  this.injectNoriNoteReminder(noteHint, this.noriPhaseAtStepStart);
-                  return undefined;
-                }
                 return { stopTurn: true };
               }
 
@@ -1147,14 +1146,6 @@ export class TurnFlow {
               );
               if (cached !== null) return { syntheticResult: cached };
 
-              // Track nori_memory_write note_type for phase-switch gate
-              if (ctx.toolCall.name === 'nori_memory_write') {
-                const a = ctx.args as Record<string, unknown> | undefined;
-                if (typeof a?.['note_type'] === 'string') {
-                  this.noriNotesThisPhase.add(a['note_type'] as string);
-                }
-              }
-
               return undefined;
             },
             authorizeToolExecution: async (ctx) => {
@@ -1229,9 +1220,15 @@ export class TurnFlow {
     }
   }
 
+  private capsuleParts: string[] = [];
+
   private buildDispatchEvent(turnId: number) {
     return createLoopEventDispatcher({
       appendTranscriptRecord: async (event: LoopRecordedEvent) => {
+        if (this.agent.taskAgent) {
+          if (event.type === 'tool.call' || event.type === 'tool.result') this.capsuleParts = [];
+          if (event.type === 'content.part' && event.part.type === 'text') this.capsuleParts.push(event.part.text);
+        }
         this.agent.context.appendLoopEvent(event);
       },
       emitLiveEvent: (event: LoopEvent) => {
@@ -1306,15 +1303,6 @@ export class TurnFlow {
         startedAt: Date.now(),
       });
       this.turnToolNames.push(event.name);
-      if (event.name === 'nori_memory_search') {
-        this.turnMemorySearchCount++;
-        if (this.noriLastPhase === 'discuss') {
-          this.noriLastPhase = 'implement';
-        }
-      }
-      if (event.name === 'nori_memory_write') {
-        this.turnMemoryWriteCount++;
-      }
       if (event.name === 'TeamAssign') {
         this.turnDelegationCount++;
       }
@@ -1424,8 +1412,6 @@ export class TurnFlow {
   private noriWorkflowActivity(): NoriWorkflowActivity {
     return {
       ...this.noriReviewActivity(),
-      memorySearchCount: this.turnMemorySearchCount,
-      memoryWriteCount: this.turnMemoryWriteCount,
       userPromptText: this.turnUserPromptText,
     };
   }
@@ -1454,22 +1440,16 @@ export class TurnFlow {
     const lines = [
       `<nori_workflow_gate kind="${visibleKind}" phase="${decision.phase}" mode="${decision.mode}"${requiredToolAttribute}>`,
       `Reason: ${decision.reason}.`,
-      `Observed work: memory_searches=${activity.memorySearchCount}, memory_writes=${activity.memoryWriteCount}, created_files=${activity.filesCreated}, modified_files=${activity.filesModified}, team_assignments=${activity.delegationCount}.`,
+      `Observed work: created_files=${activity.filesCreated}, modified_files=${activity.filesModified}, team_assignments=${activity.delegationCount}.`,
       '',
     ];
 
     if (decision.kind === 'bug_hunt_delegation') {
       lines.push(
         'The current task is bug hunting, failure diagnosis, review, audit, regression investigation, or broad problem finding. Do not finish from a single main-agent pass.',
-        'Split the investigation into concrete tracks such as type/build, tests, runtime/rendering/UI, permissions/config/settings, persistence/memory/session, and dead/duplicate code. Agree the split with the Team in Discuss, then hand every track out with TeamAssign.',
+        'The user configuration explicitly requests delegated investigation. Assign bounded, independent tracks with TeamAssign and consume their evidence.',
         'If no Team member exists yet, create only as many members as there are distinct tracks, then assign.',
         'If the Team tools are unavailable, state that exact blocker and continue with the narrowest local verification you can run.',
-      );
-    } else {
-      lines.push(
-        'The configured Nori workflow requires memory retrieval before implementation work can be treated as complete.',
-        'Call nori_memory_search now with concrete keywords from the user task, touched files, errors, and relevant symbols. Use chain_depth 1-2 when linked decisions or prior reviews may matter.',
-        'After reading the retrieved context, compare it with the current implementation and continue only if the approach still holds.',
       );
     }
 
@@ -1490,7 +1470,7 @@ export class TurnFlow {
     if (decision.mode === 'required') {
       lines.push(
         '',
-        'Review is mandatory now. Run review/verification before the final response: assign concrete type/lint/test/regression/diff review tracks to Team members with TeamAssign when the Team tools are available. If a configured graph-check launcher was used, check its result/status and incorporate the result.',
+        'Review is mandatory now. Run relevant type, lint, test, regression or diff verification directly. Delegate an independent review only when useful. If a configured graph-check launcher was used, check its result/status and incorporate the result.',
         'Do not merely summarize the implementation. Stop only after the review/verification result has been considered, or after reporting the exact blocker that prevents review.',
       );
     } else {
@@ -1544,68 +1524,6 @@ export class TurnFlow {
     return failure?.reason === 'error' && failure.activeStep !== undefined;
   }
 
-  /**
-   * Check nori note-writing rules against the note types written in the current
-   * phase. Returns a human-readable string listing missing note types, or null if
-   * all enabled requirements are met.
-   */
-  private checkNoriNoteRules(
-    workflow: NoriWorkflowConfig,
-    phaseName: string,
-  ): string | null {
-    if (!workflow.requireAnalysisNote && !workflow.requireDecisionNote && !workflow.requireReviewNote) {
-      return null;
-    }
-
-    const written = this.noriNotesThisPhase;
-    const missing: string[] = [];
-
-    if (workflow.requireAnalysisNote && !written.has('analysis')) {
-      missing.push('analysis');
-    }
-    if (workflow.requireDecisionNote && !written.has('decision')) {
-      missing.push('decision (ADR)');
-    }
-    if (workflow.requireReviewNote && !written.has('analysis')) {
-      if (!workflow.requireAnalysisNote) {
-        missing.push('pattern (analysis/)');
-      }
-    }
-
-    if (missing.length === 0) return null;
-
-    const labels = missing.join(', ');
-    return (
-      `Note-writing rules require you to document your work before leaving the "${phaseName}" phase. ` +
-      `Missing note type(s): ${labels}. ` +
-      `Call nori_memory_write to write the required note(s), then the phase will advance.`
-    );
-  }
-
-  /**
-   * Inject a note-requirement system-reminder into the agent's system prompt,
-   * so the model sees it on the next turn and is prompted to write the missing
-   * notes before phase can advance.
-   */
-  private injectNoriNoteReminder(hint: string, _phaseName: string): void {
-    const currentPrompt = this.agent.config.systemPrompt;
-    const marker = '<system-reminder>';
-    const block = `${marker}\n## Note Requirement Not Met\n\n${hint}\n</system-reminder>`;
-
-    // Remove any existing note-requirement reminder (idempotent)
-    const startTag = '<system-reminder>\n## Note Requirement Not Met';
-    const endTag = '</system-reminder>';
-    let cleaned = currentPrompt;
-    const idx = cleaned.indexOf(startTag);
-    if (idx !== -1) {
-      const endIdx = cleaned.indexOf(endTag, idx);
-      cleaned = endIdx === -1
-        ? cleaned.substring(0, idx).trimEnd()
-        : (cleaned.substring(0, idx) + cleaned.substring(endIdx + endTag.length)).trimEnd();
-    }
-
-    this.agent.config.update({ systemPrompt: cleaned + '\n\n' + block });
-  }
 }
 
 /** Remove any previously injected NORI rules block (idempotent). */

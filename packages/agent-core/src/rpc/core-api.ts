@@ -194,6 +194,7 @@ export interface SessionSummary {
   readonly metadata?: JsonObject | undefined;
   readonly additionalDirs?: readonly string[];
   readonly usage?: UsageStatus | undefined;
+  readonly usageByDay?: Readonly<Record<string, Readonly<Record<string, NonNullable<UsageStatus['total']>>>> > | undefined;
   readonly messageCount?: number | undefined;
   readonly model?: string | undefined;
 }
@@ -275,6 +276,13 @@ export interface BeginCompactionPayload {
 }
 export interface UndoHistoryPayload {
   readonly count: number;
+}
+export interface ReplaceHistoryPayload {
+  readonly messages: readonly import('#/agent/context').ContextMessage[];
+}
+export interface EditLastUserMessagePayload {
+  readonly text: string;
+  readonly expectedHistory: readonly import('#/agent/context').ContextMessage[];
 }
 export interface RegisterToolPayload {
   readonly name: string;
@@ -438,6 +446,8 @@ export interface AgentAPI {
   steer: (payload: SteerPayload) => void;
   cancel: (payload: CancelPayload) => void;
   undoHistory: (payload: UndoHistoryPayload) => void;
+  replaceHistory: (payload: ReplaceHistoryPayload) => void;
+  editLastUserMessage: (payload: EditLastUserMessagePayload) => void;
   captureRewindCheckpoint: (payload: EmptyPayload) => void;
   discardRewindCheckpoint: (payload: EmptyPayload) => void;
   setThinking: (payload: SetThinkingPayload) => void;
@@ -580,6 +590,7 @@ export interface CoreAPI extends SessionAPIWithId {
   setKimiConfig: (payload: SetKimiConfigPayload) => KimiConfig;
   removeKimiProvider: (payload: RemoveKimiProviderPayload) => KimiConfig;
   createSession: (payload: CreateSessionPayload) => SessionSummary;
+  ensureManagerSession: (payload: EmptyPayload) => SessionSummary;
   closeSession: (payload: CloseSessionPayload) => void;
   archiveSession: (payload: ArchiveSessionPayload) => void;
   deleteSession: (payload: DeleteSessionPayload) => void;

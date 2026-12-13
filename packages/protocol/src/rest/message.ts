@@ -29,3 +29,14 @@ export type ListMessagesResponse = z.infer<typeof listMessagesResponseSchema>;
 
 export const getMessageResponseSchema = messageSchema;
 export type GetMessageResponse = z.infer<typeof getMessageResponseSchema>;
+
+export const editMessageRequestSchema = z.object({
+  text: z.string().trim().min(1).max(100_000),
+  agent_id: z.string().min(1).optional(),
+});
+export type EditMessageRequest = z.infer<typeof editMessageRequestSchema>;
+
+export const editMessageResponseSchema = z.object({
+  messages: z.array(messageSchema),
+});
+export type EditMessageResponse = z.infer<typeof editMessageResponseSchema>;

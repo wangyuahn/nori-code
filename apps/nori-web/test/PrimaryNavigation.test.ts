@@ -79,9 +79,9 @@ describe('PrimaryNavigation', () => {
     });
 
     expect(container.querySelector('button[title="Collaboration"]')).toBeNull();
-    // 仪表盘已被删掉：导航里只剩对话、团队、定时任务。
+    // The legacy Team view is hidden unless deprecated collaboration is restored.
     expect([...container.querySelectorAll('button')].map(node => node.title))
-      .toEqual(['Chat', 'Team', 'Cron Job']);
+      .toEqual(['Chat', 'Cron Job']);
     expect(container.querySelector('button[title="Map"]')).toBeNull();
 
     await act(async () => { root.unmount(); });

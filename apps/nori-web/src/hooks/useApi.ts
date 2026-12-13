@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { api, type Note, type PhaseStatus, type ConfigResponse, type Session, type SessionAgentConfig, type SessionCreateOptions } from '../api/client';
+import { api, type PhaseStatus, type ConfigResponse, type Session, type SessionAgentConfig, type SessionCreateOptions } from '../api/client';
 
 const SESSION_PROFILE_CACHE_KEY = 'nori-session-agent-configs';
 
@@ -62,44 +62,6 @@ function syncSessionLocation(sessionId: string | null): void {
   const next = `${path}${hash.length > 0 ? `#${hash}` : ''}`;
   const current = `${window.location.pathname}${window.location.hash}`;
   if (current !== next) window.history.replaceState(null, '', next);
-}
-
-export function useVaultNotes(typeFilter?: string) {
-  const [notes, setNotes] = useState<Note[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const controllerRef = useRef<AbortController | null>(null);
-
-  const refresh = useCallback(async () => {
-    // Abort any previous in-flight request before starting a new one
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-
-    try {
-      setLoading(true);
-      setError(null);
-      const data = await api.vault.list(typeFilter, controller.signal);
-      if (!controller.signal.aborted) {
-        setNotes(data);
-      }
-    } catch (e) {
-      if (!controller.signal.aborted) {
-        setError(e instanceof Error ? e.message : 'Unknown error');
-      }
-    } finally {
-      if (!controller.signal.aborted) {
-        setLoading(false);
-      }
-    }
-  }, [typeFilter]);
-
-  useEffect(() => {
-    void refresh();
-    return () => { controllerRef.current?.abort(); };
-  }, [refresh]);
-
-  return { notes, loading, error, refresh };
 }
 
 export function usePhaseStatus() {
@@ -200,6 +162,9 @@ export function useConfig() {
 }
 
 export function useSessions() {
+  const [managerId, setManagerId] = useState('nori-manager');
+  const [legacyCollaboration, setLegacyCollaboration] = useState(false);
+  const refreshSeq = useRef(0);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(() => (
     typeof window === 'undefined'
@@ -216,7 +181,16 @@ export function useSessions() {
     try {
       setLoading(true);
       setError(null);
+      const seq = ++refreshSeq.current;
+      const manager = await api.sessions.ensureManager();
       const data = await api.sessions.list({ include_archive: true });
+      if (seq !== refreshSeq.current) return;
+      if (manager) {
+        setManagerId(manager.id);
+        setLegacyCollaboration(manager.metadata?.legacy_collaboration === true);
+        if (!data.items.some(item => item.id === manager.id)) data.items.unshift(manager);
+        setSessionId(previous => data.items.find(item => item.id === previous)?.id ?? manager.id);
+      }
       setSessions(previous => {
         const previousById = new Map(previous.map(session => [session.id, session]));
         return (data?.items ?? []).map(session => ({
@@ -239,6 +213,12 @@ export function useSessions() {
   }, [refresh]);
 
   useEffect(() => {
+    const onExperimentalFeaturesChanged = () => void refresh();
+    window.addEventListener('nori:experimental-features-changed', onExperimentalFeaturesChanged);
+    return () => window.removeEventListener('nori:experimental-features-changed', onExperimentalFeaturesChanged);
+  }, [refresh]);
+
+  useEffect(() => {
     const onTitleChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ sessionId?: string; title?: string }>).detail;
       if (!detail?.sessionId || !detail.title) return;
@@ -249,6 +229,18 @@ export function useSessions() {
     };
     window.addEventListener('nori:session-title-changed', onTitleChanged);
     return () => window.removeEventListener('nori:session-title-changed', onTitleChanged);
+  }, []);
+
+  useEffect(() => {
+    const onMetadataUpdated = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string; patch?: Record<string, unknown> }>).detail;
+      if (!detail?.sessionId || !detail.patch) return;
+      setSessions(previous => previous.map(session => session.id === detail.sessionId
+        ? { ...session, metadata: { ...session.metadata, ...detail.patch } }
+        : session));
+    };
+    window.addEventListener('nori:session-metadata-updated', onMetadataUpdated);
+    return () => window.removeEventListener('nori:session-metadata-updated', onMetadataUpdated);
   }, []);
 
   const createNewSession = useCallback(async (options?: SessionCreateOptions) => {
@@ -304,19 +296,15 @@ export function useSessions() {
     setError(null);
     await api.sessions.archive(id);
     setSessions(previous => previous.map(session => session.id === id ? { ...session, archived: true } : session));
-    setSessionId(previous => previous === id
-      ? sessions.find(session => session.id !== id && !session.archived)?.id ?? null
-      : previous);
-  }, [sessions]);
+    if (sessionId === id) switchSession(managerId);
+  }, [managerId, sessionId, switchSession]);
 
   const deleteSession = useCallback(async (id: string) => {
     setError(null);
     await api.sessions.delete(id);
     setSessions(previous => previous.filter(session => session.id !== id));
-    setSessionId(previous => previous === id
-      ? sessions.find(session => session.id !== id && !session.archived)?.id ?? null
-      : previous);
-  }, [sessions]);
+    if (sessionId === id) switchSession(managerId);
+  }, [managerId, sessionId, switchSession]);
 
   const renameSession = useCallback(async (id: string, title: string) => {
     const updated = await api.sessions.rename(id, title);
@@ -332,7 +320,7 @@ export function useSessions() {
 
   const updateSessionProfile = useCallback(async (
     id: string,
-    patch: { title?: string; agent_config?: SessionAgentConfig },
+    patch: { title?: string; metadata?: Record<string, unknown>; agent_config?: SessionAgentConfig },
   ) => {
     const requestSeq = (profileSaveSeqRef.current.get(id) ?? 0) + 1;
     profileSaveSeqRef.current.set(id, requestSeq);
@@ -378,6 +366,8 @@ export function useSessions() {
   }, []);
 
   return {
+    managerId,
+    legacyCollaboration,
     sessionId,
     sessions,
     isLoading: loading,

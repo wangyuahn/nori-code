@@ -18,6 +18,117 @@ export interface UsageSummary {
   models: Array<{ model: string; sessions: number; messages: number; tokens: number }>;
 }
 
+type DashboardRange = '7d' | '30d' | 'year';
+
+export function UsageDashboard({ sessions, models }: { sessions: Session[]; models: ModelCatalogItem[] }) {
+  const { tr } = useI18n();
+  const [range, setRange] = useState<DashboardRange>('7d');
+  const [provider, setProvider] = useState('all');
+  const now = new Date();
+  const modelCatalog = useMemo(() => new Map(models.map(item => [item.model, item])), [models]);
+  const usageRows = useMemo(() => sessions.flatMap(session => session.usage_by_day ?? []), [sessions]);
+  const providers = useMemo(() => [...new Map(models.map(item => [item.provider, item.provider_name || item.provider])).entries()], [models]);
+  const providerModels = useMemo(() => new Set(models.filter(item => item.provider === provider).map(item => item.model)), [models, provider]);
+  const includesModel = (model: string) => provider === 'all' || providerModels.has(model);
+  const filteredRows = usageRows.filter(row => includesModel(row.model));
+  const days = range === 'year' ? 12 : range === '30d' ? 30 : 7;
+  const bucketDates = Array.from({ length: days }, (_, index) => {
+    const date = range === 'year'
+      ? new Date(now.getFullYear(), index, 1)
+      : new Date(now);
+    if (range !== 'year') date.setDate(date.getDate() - (days - 1 - index));
+    return date;
+  });
+  const buckets = bucketDates.map(date => {
+    const key = range === 'year' ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}` : localDayKey(date);
+    const rows = filteredRows.filter(row => row.date.startsWith(key));
+    return { key, date, tokens: rows.reduce((total, row) => total + row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_creation_tokens, 0), rows };
+  });
+  const totalInRange = buckets.reduce((total, bucket) => total + bucket.tokens, 0);
+  const selectedKeys = new Set(buckets.map(bucket => bucket.key));
+  const periodRows = filteredRows.filter(row => selectedKeys.has(range === 'year' ? row.date.slice(0, 7) : row.date));
+  const periodInput = periodRows.reduce((sum, row) => sum + row.input_tokens + row.cache_read_tokens + row.cache_creation_tokens, 0);
+  const periodOutput = periodRows.reduce((sum, row) => sum + row.output_tokens, 0);
+  const max = Math.max(1, ...buckets.map(bucket => bucket.tokens));
+  const modelUsage = new Map<string, { tokens: number; sessions: Set<string>; input: number; output: number }>();
+  for (const session of sessions) {
+    const rows = (session.usage_by_day ?? []).filter(row => includesModel(row.model));
+    if ((session.usage_by_day?.length ?? 0) > 0) {
+      for (const row of rows) {
+        const current = modelUsage.get(row.model) ?? { tokens: 0, sessions: new Set<string>(), input: 0, output: 0 };
+        current.tokens += row.input_tokens + row.output_tokens + row.cache_read_tokens + row.cache_creation_tokens;
+        current.input += row.input_tokens + row.cache_read_tokens + row.cache_creation_tokens;
+        current.output += row.output_tokens;
+        current.sessions.add(session.id);
+        modelUsage.set(row.model, current);
+      }
+    } else {
+      const model = session.agent_config?.model;
+      if (!model || !includesModel(model)) continue;
+      const current = modelUsage.get(model) ?? { tokens: 0, sessions: new Set<string>(), input: 0, output: 0 };
+      const usage = session.usage;
+      const input = (usage?.input_tokens ?? 0) + (usage?.cache_read_tokens ?? 0) + (usage?.cache_creation_tokens ?? 0);
+      const output = usage?.output_tokens ?? 0;
+      current.tokens += input + output;
+      current.input += input;
+      current.output += output;
+      current.sessions.add(session.id);
+      modelUsage.set(model, current);
+    }
+  }
+  const modelsSorted = [...modelUsage.entries()].map(([model, value]) => ({ model, ...value })).sort((a, b) => b.tokens - a.tokens);
+  const totalHistorical = [...modelUsage.values()].reduce((sum, item) => sum + item.tokens, 0);
+  const sessionCount = new Set(sessions.filter(session => (session.usage_by_day ?? []).some(row => includesModel(row.model) && selectedKeys.has(range === 'year' ? row.date.slice(0, 7) : row.date))).map(session => session.id)).size;
+  const hover = (bucket: typeof buckets[number]) => range === 'year'
+    ? bucket.date.toLocaleDateString(undefined, { year: 'numeric', month: 'long' })
+    : bucket.date.toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
+
+  return <section className="usage-dashboard" aria-label={tr('Usage statistics', '用量统计')}>
+    <header className="usage-dashboard-heading"><div><p>{tr('Usage estimated from recorded tokens.', '根据已记录的 Token 统计用量。')}</p></div>
+      <label className="usage-provider-select"><span>{tr('Service', '服务')}</span><select value={provider} onChange={event => setProvider(event.target.value)}><option value="all">{tr('All services', '全部服务')}</option>{providers.map(([id, name]) => <option key={id} value={id}>{name}</option>)}</select></label>
+    </header>
+    <section className="usage-period-panel">
+      <div className="usage-chart-head"><div><span>{range === '7d' ? tr('Last 7 days', '最近 7 天') : range === '30d' ? tr('Last 30 days', '最近 30 天') : tr('This year', '本年')}</span><strong>{formatTokens(totalInRange)} <small>Tokens</small></strong></div>
+        <div className="usage-range" role="group" aria-label={tr('Usage period', '统计周期')}>{(['7d', '30d', 'year'] as const).map(value => <button type="button" key={value} aria-pressed={range === value} onClick={() => setRange(value)}>{value === '7d' ? tr('7 days', '7 天') : value === '30d' ? tr('30 days', '30 天') : tr('This year', '本年')}</button>)}</div>
+      </div>
+      <div className={`usage-chart ${range === 'year' ? 'monthly' : ''}`} style={{ gridTemplateColumns: `repeat(${days}, minmax(0, 1fr))` }} role="img" aria-label={tr('Token usage by day', '每日 Token 用量')}>
+        {buckets.map((bucket, index) => <div className="usage-bar-slot" key={bucket.key}>
+          <span className="usage-bar-tooltip"><time>{hover(bucket)}</time><b>{formatTokens(bucket.tokens)} Tokens</b></span>
+          <i className="usage-bar" style={{ height: `${bucket.tokens === 0 ? 0 : Math.max(3, bucket.tokens / max * 80)}%` }} title={`${hover(bucket)}: ${bucket.tokens.toLocaleString()} Tokens`}/>
+          {(range === '7d' || range === '30d' && (index === 0 || index === 7 || index === 14 || index === 21 || index === buckets.length - 1) || range === 'year') && <small>{range === 'year' ? bucket.date.toLocaleDateString(undefined, { month: 'short' }) : bucket.date.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })}</small>}
+        </div>)}
+        {totalInRange === 0 && <p className="usage-chart-empty">{tr('No dated usage in this period', '此周期暂无按日记录的用量')}</p>}
+      </div>
+      <div className="usage-stat-grid">
+        <UsageMetric label={tr('Sessions', '会话')} value={sessionCount.toLocaleString()}/>
+        <UsageMetric label={tr('Average per session', '平均每会话')} value={formatTokens(sessionCount ? Math.round(totalInRange / sessionCount) : 0)}/>
+        <UsageMetric label={tr('Input tokens', '输入 tokens')} value={formatTokens(periodInput)}/>
+        <UsageMetric label={tr('Output tokens', '输出 tokens')} value={formatTokens(periodOutput)}/>
+      </div>
+    </section>
+    <h2 className="usage-model-heading">{tr('By model', '按模型')}</h2>
+    <section className="usage-model-panel" aria-label={tr('Usage by model', '按模型用量')}>
+      <div className="usage-donut-wrap"><div className="usage-donut" style={{ background: donutGradient(modelsSorted.map(row => row.tokens)) }}><div><strong>{formatTokens(totalHistorical)}</strong><span>Tokens</span></div></div></div>
+      <div className="usage-model-rows">{modelsSorted.length === 0 ? <p>{tr('No token usage recorded yet.', '暂无 Token 用量记录。')}</p> : modelsSorted.map((row, index) => <div className="usage-model-row" key={row.model}>
+        <i style={{ background: USAGE_COLORS[index % USAGE_COLORS.length] }}/><span><strong>{modelCatalog.get(row.model)?.display_name || row.model}</strong><small>{row.sessions.size} {tr('sessions', '个会话')}</small></span><small>{totalHistorical ? Math.round(row.tokens / totalHistorical * 100) : 0}%</small><b>{formatTokens(row.tokens)}</b>
+      </div>)}</div>
+    </section>
+  </section>;
+}
+
+const USAGE_COLORS = ['#ef4e9b', '#4d9fff', '#36c5b5', '#f4a340', '#9b72f2', '#e66d59'];
+
+function donutGradient(values: number[]): string {
+  const total = values.reduce((sum, value) => sum + value, 0);
+  if (!total) return 'conic-gradient(var(--nori-border) 0 100%)';
+  let cursor = 0;
+  return `conic-gradient(${values.map((value, index) => {
+    const start = cursor / total * 100;
+    cursor += value;
+    return `${USAGE_COLORS[index % USAGE_COLORS.length]} ${start}% ${cursor / total * 100}%`;
+  }).join(',')})`;
+}
+
 export function UsageOverview({ sessions, models }: { sessions: Session[]; models: ModelCatalogItem[] }) {
   const { tr } = useI18n();
   const [range, setRange] = useState<UsageRange>('all');

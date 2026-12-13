@@ -18,9 +18,7 @@ import type {
 import { proxyWithExtraPayload } from '#/rpc/types';
 
 import { Agent, type AgentOptions, type AgentType } from '../agent';
-import { resolveNoriWorkflowConfig } from '../agent/nori-workflow';
 import type { RuleConfig } from '../agent/turn/rule-engine';
-import type { NoriMemoryProvider } from '../tools/builtin/nori/types';
 import { renderPluginSessionStartReminder } from '../agent/injection/plugin-session-start';
 import { HookEngine, type HookDef } from './hooks';
 import type { PermissionManagerOptions, PermissionMode, PermissionRule } from '../agent/permission';
@@ -79,6 +77,8 @@ import {
 import {
   DEPARTMENT_MEMBERS_KEY,
   DEPARTMENT_TEAM_REPORT_KEY,
+  DEPARTMENT_ASSIGNED_AT_KEY,
+  DEPARTMENT_ASSIGNED_TASK_KEY,
   readMountMandate,
   readMountName,
   readMountRole,
@@ -87,10 +87,10 @@ import {
 import type { BrowserProvider, ToolServices } from '../tools/support/services';
 import TEAM_AGENT_PROMPT from './team-agent.md?raw';
 import TEAM_MEMBER_ROLE_PROMPT from './team-member-role.md?raw';
+import { MANAGER_SESSION_ID } from './manager';
 import TEAM_ENGINEERING_PROMPT from '../profile/default/team-engineering.md?raw';
 import { FlagResolver, type ExperimentalFlagResolver } from '../flags';
 import { abortError } from '../utils/abort';
-import { loadNoriYamlConfig, createNoriProvidersFromConfig } from "./nori-providers";
 
 export interface SessionOptions {
   readonly kaos: Kaos;
@@ -122,11 +122,6 @@ export interface SessionOptions {
   readonly appVersion?: string;
   readonly experimentalFlags?: ExperimentalFlagResolver;
   readonly additionalDirs?: readonly string[];
-  /** When set, the session will inject these providers into the main agent at creation time. */
-  readonly noriProviders?: {
-    readonly memory: NoriMemoryProvider;
-    readonly coderWriteEnabled?: boolean;
-  };
   /** Parent map for mount-depth checks (sessionId → parentSessionId). */
   readonly listMountParentById?: () => Promise<Readonly<Record<string, string | undefined>>>;
   /** Deletes the standalone session owned by a dismissed TeamCreate member. */
@@ -142,7 +137,10 @@ export interface SessionOptions {
     readonly title: string;
     readonly role: string;
     readonly mandate: string;
+    readonly sessionRole?: 'task' | 'task_member';
+    readonly taskDescription?: string;
     readonly teamLeaderAgentId?: string;
+    readonly workDir?: string;
   }) => Promise<{ readonly sessionId: string; readonly agentId: string }>;
   /** Prompt / chat / Discuss across mounted child sessions. */
   readonly departmentRuntime?: DepartmentRuntime;
@@ -519,33 +517,12 @@ export class Session {
 
   async createMain() {
     const noriRules = await this.loadNoriRules();
-    const optionsProviders = this.options.noriProviders;
-
-    // Auto-detect nori.yaml from cwd and create providers
-    const cwd = this.toolKaos.getcwd();
-    const noriConfig = loadNoriYamlConfig(cwd);
-    const autoProviders = createNoriProvidersFromConfig(
-      noriConfig,
-      this.runtimeConfig ?? { providers: {} },
-      cwd,
-    );
-    const noriWorkflow = resolveNoriWorkflowConfig(noriConfig);
-
-    // Prefer explicit options providers, fall back to auto-detected
-    const effective = optionsProviders ?? autoProviders;
-
-    const agentConfig: Partial<AgentOptions> = effective === null
-      ? { type: 'main', noriRules, noriWorkflow }
-      : {
-          type: 'main',
-          noriRules,
-          noriWorkflow,
-          obsidianMemory: effective.memory,
-          coderWriteEnabled: effective.coderWriteEnabled ?? false,
-        };
+    const agentConfig: Partial<AgentOptions> = { type: 'main', noriRules };
 
     const { agent } = await this.createAgent(agentConfig, {
-      profile: DEFAULT_AGENT_PROFILES['nori-agent'] ?? DEFAULT_AGENT_PROFILES['agent'],
+      profile: DEFAULT_AGENT_PROFILES[this.options.id === MANAGER_SESSION_ID
+        ? 'manager'
+        : this.isTaskSession() ? 'task' : 'nori-agent']!,
     });
 
     await this.persistDefaultNoriRuntimeSettings(agent);
@@ -588,7 +565,10 @@ export class Session {
     // default profile so the resumed session is usable. Native sessions always
     // replay a non-empty system prompt and never enter this branch.
     const main = this.getReadyAgent('main');
-    const profile = DEFAULT_AGENT_PROFILES['nori-agent'] ?? DEFAULT_AGENT_PROFILES['agent'];
+    const profileName = this.options.id === MANAGER_SESSION_ID
+      ? 'manager'
+      : this.isTaskSession() ? 'task' : 'nori-agent';
+    const profile = DEFAULT_AGENT_PROFILES[profileName];
     if (main !== undefined && profile !== undefined && main.config.systemPrompt === '') {
       await this.bootstrapAgentProfile(main, profile);
     }
@@ -717,7 +697,7 @@ export class Session {
     const parentAgentId = options.parentAgentId ?? null;
     const agent = this.instantiateAgent(id, homedir, type, config, parentAgentId, kind === 'team');
     const profile = kind === 'team'
-      ? teamProfile(options.profile ?? defaultTeamProfile(), identity!)
+      ? teamProfile(options.profile ?? defaultTeamProfile(), identity!, this.experimentalFlags.enabled('legacy_collaboration'))
       : options.profile;
     if (profile) {
       await this.bootstrapAgentProfile(agent, profile);
@@ -766,8 +746,17 @@ export class Session {
   async createMountedChild(input: {
     readonly parentSessionId: string;
     readonly identity: TeamIdentity;
+    readonly sessionRole?: 'task' | 'task_member';
+    readonly taskDescription?: string;
     readonly teamLeaderAgentId?: string;
+    readonly workDir?: string;
   }): Promise<{ readonly sessionId: string; readonly agentId: string }> {
+    if (this.metadata.custom['session_role'] === 'task_member') {
+      throw new KimiError(
+        ErrorCodes.SESSION_STATE_INVALID,
+        'Lightweight Team members cannot create nested task conversations.',
+      );
+    }
     const create = this.options.createMountedChild;
     if (create === undefined) {
       throw new KimiError(
@@ -782,7 +771,10 @@ export class Session {
       title: input.identity.name,
       role: input.identity.role,
       mandate: input.identity.mandate,
+      sessionRole: input.sessionRole,
+      taskDescription: input.taskDescription,
       teamLeaderAgentId: input.teamLeaderAgentId,
+      workDir: input.workDir,
     }).then(async (created) => {
       await this.refreshDepartmentDirectory();
       return created;
@@ -876,7 +868,7 @@ export class Session {
     };
   }
 
-  private async writeDepartmentMemberState(id: string, next: AgentMeta): Promise<void> {
+  private async writeDepartmentMemberState(id: string, next: AgentMeta, releaseAssignment?: string): Promise<void> {
     const snapshot: DepartmentMemberSnapshot = {
       sessionId: id,
       name: next.name ?? id,
@@ -905,7 +897,9 @@ export class Session {
     this.metadata.custom[DEPARTMENT_MEMBERS_KEY] = members;
     const runtime = this.options.departmentRuntime;
     if (runtime !== undefined) {
-      const patch: DepartmentMemberPatch = {
+      const patch: DepartmentMemberPatch = releaseAssignment !== undefined ? {
+        expectedAssignment: releaseAssignment, assignedTask: null, assignedAt: null,
+      } : {
         assignedTask: snapshot.assignedTask ?? null,
         assignedAt: snapshot.assignedAt ?? null,
         teamReport: snapshot.teamReport ?? null,
@@ -1411,7 +1405,7 @@ export class Session {
         throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, 'Assigned tasks must not be blank.');
       }
     }
-    if (expected.size > 0) {
+    if (expected.size > 0 && this.options.id !== MANAGER_SESSION_ID && this.experimentalFlags.enabled('legacy_collaboration')) {
       throw new KimiError(
         ErrorCodes.SESSION_STATE_INVALID,
         `TeamAssign must explicitly include every team member; missing: ${[...expected].join(', ')}.`,
@@ -1508,7 +1502,7 @@ export class Session {
       assignedAt: undefined,
     };
     if (this.isDepartmentMemberId(agentId)) {
-      await this.writeDepartmentMemberState(agentId, next);
+      await this.writeDepartmentMemberState(agentId, next, assignedAt);
     } else {
       this.metadata.agents[agentId] = next;
     }
@@ -1517,6 +1511,19 @@ export class Session {
     await this.writeMetadata();
     this.emitTeamStatus(agentId);
     return true;
+  }
+
+  async saveTaskCapsule(summary: string, failed: boolean): Promise<string> {
+    const custom = this.metadata.custom;
+    const current = this.readSelfTeamReport();
+    const assignmentId = typeof custom[DEPARTMENT_ASSIGNED_AT_KEY] === 'string'
+      ? custom[DEPARTMENT_ASSIGNED_AT_KEY] as string : crypto.randomUUID();
+    this.writeSelfTeamReport({ assignmentId, task: current?.assignmentId === assignmentId ? current.task : this.metadata.title ?? 'Task',
+      status: failed ? 'blocked' : 'completed', summary, reportedAt: new Date().toISOString() });
+    delete custom[DEPARTMENT_ASSIGNED_AT_KEY];
+    delete custom[DEPARTMENT_ASSIGNED_TASK_KEY];
+    await this.writeMetadata();
+    return assignmentId;
   }
 
   async recordTeamReport(
@@ -1555,7 +1562,13 @@ export class Session {
     return true;
   }
 
-  async acknowledgeTeamReport(agentId: string): Promise<boolean> {
+  currentReportAssignment(agentId: string): string | undefined {
+    return agentId === 'main' && this.parentSessionId() !== undefined
+      ? this.readSelfTeamReport()?.assignmentId
+      : this.getAgentMetadata(agentId)?.teamReport?.assignmentId;
+  }
+
+  async acknowledgeTeamReport(agentId: string, assignmentId?: string): Promise<boolean> {
     const selfMounted = agentId === 'main' && this.parentSessionId() !== undefined;
     const targetId = selfMounted ? this.options.id : agentId;
     const meta = targetId === undefined ? undefined : this.getAgentMetadata(targetId);
@@ -1563,6 +1576,7 @@ export class Session {
     if (
       (!selfMounted && meta?.kind !== 'team')
       || report === undefined
+      || (assignmentId !== undefined && report.assignmentId !== assignmentId)
       || report.status === 'unreported'
       || report.receivedAt !== undefined
     ) {
@@ -1664,6 +1678,12 @@ export class Session {
   }
 
   async notifyMissingTeamReport(agentId: string, assignmentId: string): Promise<boolean> {
+    // Mounted tasks record reports in their own session, not the parent's assignment snapshot.
+    if (this.isDepartmentMemberId(agentId) && this.options.departmentRuntime) {
+      const latest = await this.options.departmentRuntime.memberSnapshot(agentId);
+      if (latest?.assignedAt !== assignmentId || this.getAgentMetadata(agentId)?.assignedAt !== assignmentId) return false;
+      this.departmentSnapshots.set(agentId, latest);
+    }
     const meta = this.getAgentMetadata(agentId);
     const report = meta?.teamReport;
     if (
@@ -1719,7 +1739,7 @@ export class Session {
       return;
     }
     leader.context.appendSystemReminder(
-      `Team member "${meta.name ?? agentId}" is still working on "${meta.assignedTask}". Do not take over or repeat the work; query TeamStatus or wait for a TeamDM report.`,
+      `Team member "${meta.name ?? agentId}" is still working on "${meta.assignedTask}". Do not take over or repeat the work; query ${this.options.id === MANAGER_SESSION_ID ? 'TaskSessionStatus' : 'TeamStatus'} or wait for a TeamDM report.`,
       { kind: 'injection', variant: `team_member_running:${agentId}:${assignmentId}` },
     );
     this.emitTeamStatus(agentId);
@@ -2283,7 +2303,11 @@ export class Session {
       systemPrompt: (context) => {
         const base = profile.systemPrompt(context);
         const block = this.readSessionSelfBlock();
-        let prompt = block === undefined ? base : `${base}\n\n${block}`;
+        const taskDescription = this.metadata.custom['task_description'];
+        const taskDescriptionBlock = this.metadata.custom['session_role'] === 'task' && typeof taskDescription === 'string'
+          ? `<task_description>\n${escapeTeamIdentity(taskDescription.trim())}\n</task_description>`
+          : undefined;
+        let prompt = [base, block, taskDescriptionBlock].filter(Boolean).join('\n\n');
         if (this.parentSessionId() !== undefined && !prompt.includes('<team_identity>')) {
           const identity = {
             name: readMountName(this.metadata.custom) ?? this.metadata.title ?? 'Team member',
@@ -2296,9 +2320,9 @@ export class Session {
             `Role: ${escapeTeamIdentity(identity.role)}`,
             `Mandate: ${escapeTeamIdentity(identity.mandate)}`,
             '</team_identity>',
-            TEAM_MEMBER_ROLE_PROMPT.trim(),
+            this.metadata.custom['session_role'] === 'task' ? '' : this.experimentalFlags.enabled('legacy_collaboration') ? TEAM_MEMBER_ROLE_PROMPT.trim() : 'Execute your assigned task directly and report the result to your parent.',
             prompt,
-            TEAM_AGENT_PROMPT.trim(),
+            this.metadata.custom['session_role'] !== 'task' && this.experimentalFlags.enabled('legacy_collaboration') ? TEAM_AGENT_PROMPT.trim() : '',
           ].join('\n');
         }
         return prompt;
@@ -2321,6 +2345,36 @@ export class Session {
       throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, 'Session topology is not available.');
     }
     return runtime.searchSessions(query);
+  }
+
+  async listTaskSessions() {
+    const runtime = this.options.topologyRuntime;
+    if (runtime === undefined || this.options.id !== MANAGER_SESSION_ID) {
+      throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, 'Task sessions are available only from the manager conversation.');
+    }
+    return runtime.listTaskSessions(this.options.id);
+  }
+
+  async updateTaskSessionDescription(sessionId: string, description: string): Promise<void> {
+    const runtime = this.options.topologyRuntime;
+    if (runtime === undefined || this.options.id !== MANAGER_SESSION_ID) {
+      throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, 'Task descriptions can be managed only from the manager conversation.');
+    }
+    await runtime.updateTaskSessionDescription(this.options.id, sessionId, description);
+  }
+
+  async updateTaskDescription(description: string): Promise<void> {
+    if (this.metadata.custom['session_role'] !== 'task') {
+      throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, 'Only task conversations have a task description.');
+    }
+    this.metadata.custom['task_description'] = description;
+    await this.writeMetadata();
+    await this.getReadyAgent('main')?.refreshSystemPrompt();
+    await this.rpc.emitEvent({
+      type: 'session.meta.updated',
+      agentId: 'main',
+      patch: { custom: { task_description: description } },
+    });
   }
 
   async mountPeerSession(childSessionId: string, parentSessionId: string, role?: string, mandate?: string) {
@@ -2684,7 +2738,9 @@ export class Session {
 
   /** Team levels allowed below `main`, from `team.maxDepth` in config. */
   teamMaxDepth(): number {
-    return this.runtimeConfig?.team?.maxDepth ?? DEFAULT_TEAM_MAX_DEPTH;
+    return this.experimentalFlags.enabled('legacy_collaboration')
+      ? this.runtimeConfig?.team?.maxDepth ?? DEFAULT_TEAM_MAX_DEPTH
+      : Math.min(this.runtimeConfig?.team?.maxDepth ?? 2, 2);
   }
 
   /**
@@ -2727,7 +2783,7 @@ export class Session {
     // (see applyNoriRuntimeSettingsToAgent) and must not cascade onto members —
     // otherwise Code-phase TeamAssign work stays blocked while the footer still
     // shows readonly for the lead.
-    const discussReadonly = leader?.discussMode.isActive ?? false;
+    const discussReadonly = this.experimentalFlags.enabled('legacy_collaboration') && (leader?.discussMode.isActive ?? false);
     agent.teamWriteLocked = discussReadonly;
     agent.permission.setToolsReadonly(discussReadonly);
     agent.permission.setMode(
@@ -2804,6 +2860,7 @@ export class Session {
   }
 
   private enableTeamLeadTools(agent: Agent): void {
+    if (this.options.id === MANAGER_SESSION_ID) return;
     agent.tools.setActiveTools([
       // Team controls supplement the lead profile. Replacing the active set
       // would silently remove normal tools and user tools.
@@ -2821,6 +2878,9 @@ export class Session {
     agent.tools.setActiveTools([
       ...agent.tools.activeToolNames(),
       ...TEAM_MEMBER_TOOLS,
+      'TaskList',
+      'TaskOutput',
+      'TaskStop',
     ]);
   }
 
@@ -2844,6 +2904,8 @@ export class Session {
     agent = new Agent({
       ...config,
       type,
+      managerAgent: this.options.id === MANAGER_SESSION_ID && id === 'main',
+      taskAgent: id === 'main' && this.metadata.custom['session_role'] === 'task',
       teamMember,
       kaos: this.toolKaos.withCwd(cwd),
       toolServices,
@@ -2869,8 +2931,6 @@ export class Session {
       experimentalFlags: this.experimentalFlags,
       additionalDirs: parentAgent?.getAdditionalDirs() ?? this.additionalDirs,
       coderWriteEnabled: parentAgent?.coderWriteEnabled ?? false,
-      obsidianMemory: config.obsidianMemory ?? parentAgent?.obsidianMemory,
-      noriWorkflow: config.noriWorkflow ?? parentAgent?.noriWorkflow,
       systemPromptContextProvider: () =>
         prepareSystemPromptContext(
           this.systemContextKaos(agent.kaos.getcwd()),
@@ -3018,34 +3078,7 @@ export class Session {
         ? undefined
         : await this.resumeAgent(parentAgentId, [...stack, id]);
 
-    let config: Partial<AgentOptions> = {};
-    let effective: { memory: NoriMemoryProvider; coderWriteEnabled?: boolean } | null = null;
-    if (meta.type === 'main') {
-      const cwd = this.toolKaos.getcwd();
-      const noriConfig = loadNoriYamlConfig(cwd);
-      const autoProviders = createNoriProvidersFromConfig(
-        noriConfig,
-        this.runtimeConfig ?? { providers: {} },
-        cwd,
-      );
-      const optionsProviders = this.options.noriProviders;
-      effective = optionsProviders ?? autoProviders;
-      const noriWorkflow = resolveNoriWorkflowConfig(noriConfig);
-      const rulesConfig = noriConfig?.['rules'];
-      const definitions =
-        typeof rulesConfig === 'object' && rulesConfig !== null
-          ? (rulesConfig as Record<string, unknown>)['definitions']
-          : undefined;
-      const noriRules = normalizeNoriRuleDefinitions(definitions);
-      config = { noriRules, noriWorkflow };
-      if (effective !== null) {
-        config = {
-          ...config,
-          obsidianMemory: effective.memory,
-          coderWriteEnabled: effective.coderWriteEnabled ?? false,
-        };
-      }
-    }
+    const config: Partial<AgentOptions> = meta.type === 'main' ? { noriRules: await this.loadNoriRules() } : {};
 
     try {
       const agent = this.instantiateAgent(id, meta.homedir, meta.type, config, parentAgentId, meta.kind === 'team');
@@ -3097,11 +3130,15 @@ export class Session {
     meta: AgentMeta,
     _parentAgent: Agent | undefined,
   ): ResolvedAgentProfile | undefined {
+    if (meta.type === 'main') {
+      if (this.options.id === MANAGER_SESSION_ID) return DEFAULT_AGENT_PROFILES['manager'];
+      if (this.metadata.custom['session_role'] === 'task') return DEFAULT_AGENT_PROFILES['task'];
+    }
     const profileName = agent.config.profileName;
     if (profileName === undefined) return undefined;
     const profile = DEFAULT_AGENT_PROFILES[profileName];
     if (meta.type === 'sub') {
-      if (meta.kind === 'team') return teamProfile(profile ?? defaultTeamProfile(), teamIdentityFromMeta(meta));
+      if (meta.kind === 'team') return teamProfile(profile ?? defaultTeamProfile(), teamIdentityFromMeta(meta), this.experimentalFlags.enabled('legacy_collaboration'));
       if (meta.discussion !== undefined) return discussionProfile(profile ?? defaultTeamProfile(), meta.discussion);
     }
     return profile;
@@ -3122,6 +3159,11 @@ export class Session {
       throw new KimiError(ErrorCodes.AGENT_NOT_FOUND, 'Main agent was not found');
     }
     return agent;
+  }
+
+  private isTaskSession(): boolean {
+    return this.metadata.custom['session_role'] === 'task'
+      || this.metadata.custom['session_role'] === 'task_member';
   }
 
   private async triggerSessionStart(source: 'startup' | 'resume'): Promise<void> {
@@ -3217,6 +3259,7 @@ function defaultTeamProfile(): ResolvedAgentProfile {
 function teamProfile(
   profile: ResolvedAgentProfile,
   identity: TeamIdentity,
+  legacy = false,
 ): ResolvedAgentProfile {
   return {
     ...profile,
@@ -3228,10 +3271,10 @@ function teamProfile(
         `Role: ${escapeTeamIdentity(identity.role)}`,
         `Mandate: ${escapeTeamIdentity(identity.mandate)}`,
         '</team_identity>',
-        TEAM_MEMBER_ROLE_PROMPT.trim(),
+        legacy ? TEAM_MEMBER_ROLE_PROMPT.trim() : 'Execute your assigned work directly. Send a concise TeamDM report to your parent when finished or blocked.',
         basePrompt,
-        basePrompt.includes('## Team Engineering') ? '' : TEAM_ENGINEERING_PROMPT.trim(),
-        TEAM_AGENT_PROMPT.trim(),
+        legacy && !basePrompt.includes('## Team Engineering') ? TEAM_ENGINEERING_PROMPT.trim() : '',
+        legacy ? TEAM_AGENT_PROMPT.trim() : '',
       ].filter(Boolean).join('\n');
     },
   };

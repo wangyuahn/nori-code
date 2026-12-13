@@ -22,6 +22,8 @@
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 
+import { isRealUserInput } from '../../agent/compaction';
+import { ErrorCodes, KimiError } from '../../errors';
 import { Disposable, InstantiationType, registerSingleton } from '../../di';
 import type { SessionSummary } from '../../rpc';
 import type {
@@ -121,6 +123,51 @@ export class MessageService extends Disposable implements IMessageService {
     return entry;
   }
 
+  async editLastUserMessage(sid: string, mid: string, text: string, agentId = MAIN_AGENT_ID): Promise<readonly Message[]> {
+    const summary = await this._requireSession(sid);
+    await this._resumeSession(sid);
+    const parsed = parseMessageId(mid);
+    if (parsed === undefined || parsed.sessionId !== sid) throw new MessageNotFoundError(sid, mid);
+    const [runtime, context, entries] = await Promise.all([
+      this.core.rpc.getRuntimeState({ sessionId: sid, agentId }),
+      this.core.rpc.getContext({ sessionId: sid, agentId }),
+      this._getTranscriptEntries(sid, agentId, summary),
+    ]);
+    if (runtime.phase !== 'idle') {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Wait for the task conversation to become idle before editing a message.');
+    }
+    if (entries.some((entry) => entry.message.origin?.kind === 'compaction_summary')) {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Messages cannot be edited after conversation compaction.');
+    }
+    if (entries.length !== context.history.length
+      || entries.some((entry, index) => JSON.stringify(entry.message) !== JSON.stringify(context.history[index]))) {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Only uncompressed conversation messages can be edited.');
+    }
+    const targetEntry = entries[parsed.index];
+    const target = targetEntry?.message;
+    const targetProtocolMessage = target === undefined
+      ? undefined
+      : toProtocolMessages(sid, parsed.index, target, summary.createdAt)[0];
+    if (targetProtocolMessage?.id !== mid) throw new MessageNotFoundError(sid, mid);
+    if (target === undefined || target.role !== 'user' || !isRealUserInput(target)) {
+      throw new MessageNotFoundError(sid, mid);
+    }
+    const latestUserEntry = entries.findLastIndex((entry) => isRealUserInput(entry.message));
+    if (latestUserEntry !== parsed.index) {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Only the latest user message can be edited.');
+    }
+    await this.core.rpc.editLastUserMessage({
+      sessionId: sid,
+      agentId,
+      text,
+      expectedHistory: context.history,
+    });
+    const updated = await this.core.rpc.getContext({ sessionId: sid, agentId });
+    const cacheKey = `${sid}\u0000${agentId}`;
+    this.transcriptCache.delete(cacheKey);
+    return this.protocolMessages(sid, summary, updated.history.map(message => ({ message })));
+  }
+
   /**
    * Confirms the session exists and returns its summary (for the timestamp
    * base). Throws `SessionNotFoundError` (→ 40401) on miss.
@@ -142,6 +189,10 @@ export class MessageService extends Disposable implements IMessageService {
   private async _getProtocolMessages(sid: string, agentId: string): Promise<Message[]> {
     const summary = await this._requireSession(sid);
     const entries = await this._getTranscriptEntries(sid, agentId, summary);
+    return this.protocolMessages(sid, summary, entries);
+  }
+
+  private protocolMessages(sid: string, summary: SessionSummary, entries: readonly TranscriptEntry[]): Message[] {
     let previousMs = Number.NEGATIVE_INFINITY;
     return entries.flatMap((entry, idx) => {
       if (isInternalTeamDirectMessage(entry.message)) return [];

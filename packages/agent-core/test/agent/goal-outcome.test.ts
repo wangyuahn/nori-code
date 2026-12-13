@@ -28,13 +28,6 @@ describe('goal outcome prompts', () => {
     expect(text).not.toContain('—');
   });
 
-  it('appends optional memory cleanup guidance only when requested', () => {
-    const text = buildGoalCompletionSummaryPrompt(snapshot(), { includeMemoryCleanup: true });
-    expect(text).toContain('nori_memory_search');
-    expect(text).toContain('nori_memory_remove');
-    expect(text).toContain('skip memory tools entirely');
-    expect(text).toContain('Write a concise final message for the user');
-  });
 
   it('uses stronger wording in the blocked prompt sent to the model', () => {
     const text = buildGoalBlockedReasonPrompt(snapshot({ status: 'blocked' }));

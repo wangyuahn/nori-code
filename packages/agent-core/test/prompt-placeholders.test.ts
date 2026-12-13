@@ -25,6 +25,8 @@ const TEMPLATED = new Set([
   'agent/compaction/compaction-instruction.md',
   'profile/default/nori-system.md',
   'profile/default/system.md',
+  'profile/default/manager-system.md',
+  'profile/default/task-system.md',
   'tools/builtin/file/read.md',
   'tools/builtin/file/read-media.md',
   'tools/builtin/shell/bash.md',

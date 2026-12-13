@@ -1,6 +1,7 @@
 import { createToolMessage, type ContentPart, type Message } from '@nori-code/kosong';
 
 import type { Agent } from '..';
+import { ManagerContext } from './manager-context';
 import { ErrorCodes, KimiError } from '../../errors';
 import type { ExecutableToolResult, LoopRecordedEvent } from '../../loop';
 import { estimateTokens, estimateTokensForMessages } from '../../utils/tokens';
@@ -53,7 +54,15 @@ export class ContextMemory {
   // recurs identically on every send is logged once rather than per step.
   private lastProjectionRepairSignature: string | null = null;
 
-  constructor(protected readonly agent: Agent) {}
+  readonly managerContext?: ManagerContext;
+
+  constructor(protected readonly agent: Agent) {
+    if ((agent.managerAgent || agent.taskAgent) && agent.homedir) this.managerContext = new ManagerContext(agent.homedir);
+  }
+
+  get workingHistory(): readonly ContextMessage[] {
+    return this.managerContext?.project(this._history) ?? this._history;
+  }
 
   get lastAssistantAt(): number | null {
     return this._lastAssistantAt;
@@ -261,6 +270,64 @@ export class ContextMemory {
     }
   }
 
+  replaceHistory(messages: readonly ContextMessage[]): void {
+    if (this.agent.turn.hasActiveTurn) {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Conversation history can only be edited while the agent is idle.');
+    }
+    if (this.openSteps.size > 0 || this.pendingToolResultIds.size > 0 || this.deferredMessages.length > 0) {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Conversation history cannot be edited while a tool exchange is open.');
+    }
+
+    const replacement = [...messages];
+    const previousHistory = new Set(this._history);
+    this.agent.records.logRecord({ type: 'context.replace_history', messages: replacement });
+    this._history = replacement;
+    this.tokenCountCoveredMessageCount = 0;
+    this._tokenCount = 0;
+    this._lastAssistantAt = null;
+    this.transientSystemReminder = undefined;
+    this.openSteps.clear();
+    this.pendingToolResultIds.clear();
+    this.deferredMessages = [];
+    this.lastProjectionRepairSignature = null;
+    this.agent.microCompaction.reset();
+    this.agent.injection.onContextClear();
+    this.agent.replayBuilder.replaceMessages(replacement, previousHistory);
+    this.agent.emitStatusUpdated();
+  }
+
+  editLastUserMessage(text: string, expectedHistory: readonly ContextMessage[]): void {
+    if (this.agent.turn.hasActiveTurn) {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Conversation history can only be edited while the agent is idle.');
+    }
+    if (JSON.stringify(this._history) !== JSON.stringify(expectedHistory)) {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Conversation history changed. Reload it and try again.');
+    }
+    if (this._history.some((message) => message.origin?.kind === 'compaction_summary')) {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'Messages cannot be edited after conversation compaction.');
+    }
+    let index = -1;
+    for (let i = this._history.length - 1; i >= 0; i--) {
+      if (isRealUserInput(this._history[i]!)) {
+        index = i;
+        break;
+      }
+    }
+    const target = this._history[index];
+    if (index < 0 || target === undefined || target.role !== 'user') {
+      throw new KimiError(ErrorCodes.REQUEST_INVALID, 'The latest user message is unavailable for editing.');
+    }
+    const edited: ContextMessage = {
+      ...target,
+      content: [
+        { type: 'text', text },
+        ...target.content.filter((part) => part.type !== 'text'),
+      ],
+    };
+    this.agent.goal.rewind(1);
+    this.replaceHistory([...this._history.slice(0, index), edited]);
+  }
+
   applyCompaction(input: CompactionInput): CompactionResult {
     // Single derivation point for the post-compaction shape: the most recent
     // real user messages (verbatim, within the token budget) followed by a
@@ -354,6 +421,8 @@ export class ContextMemory {
   }
 
   get tokenCountWithPending(): number {
+    const working = this.workingHistory;
+    if (working !== this._history) return estimateTokensForMessages(working);
     const pendingMessages = this._history.slice(this.tokenCountCoveredMessageCount);
     return this._tokenCount + estimateTokensForMessages(pendingMessages);
   }
@@ -620,8 +689,8 @@ export class ContextMemory {
 
   private historyWithTransientSystemReminder(): readonly ContextMessage[] {
     return this.transientSystemReminder === undefined
-      ? this.history
-      : [...this.history, this.transientSystemReminder];
+      ? this.workingHistory
+      : [...this.workingHistory, this.transientSystemReminder];
   }
 
   /**

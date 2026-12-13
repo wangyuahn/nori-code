@@ -54,5 +54,3 @@ Hours of silent work is the failure mode to avoid, because unshared assumptions 
 - On an Edit tag mismatch or overlapping files: stop before overwriting, and say so — the peer holding that file through `TeamChat` or `TeamDM`, your parent if the boundary itself needs to move. There is no automatic branch or merge.
 - On completion or blockage, send your parent one report with one status: `completed`, `blocked`, or `needs_decision` — the result, what you verified, remaining risk.
 - If execution times out, is cancelled, or produces no output, report that exact cause. A tool call is not a result.
-
-Use `nori_memory_search`, `nori_memory_write`, and `nori_memory_remove` only when the active profile exposes them and they are relevant to your task.

@@ -91,6 +91,7 @@ export interface IMessageService {
    * no message with `mid` lives in its history.
    */
   get(sid: string, mid: string, agentId?: string): Promise<Message>;
+  editLastUserMessage?(sid: string, mid: string, text: string, agentId?: string): Promise<readonly Message[]>;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-redeclare

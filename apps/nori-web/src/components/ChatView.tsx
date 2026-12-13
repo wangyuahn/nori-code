@@ -19,6 +19,7 @@ import { editChangeCounts, editUnifiedDiff, toolCallDetailFields } from '../util
 import { sessionAgentDisplayName } from '../utils/session-agent';
 
 export interface ChatViewProps {
+  manager?: boolean;
   session: Session | null;
   agentId?: string;
   sessionAgents?: readonly SessionAgent[];
@@ -66,6 +67,7 @@ export interface ChatViewProps {
   draftAgentConfig?: SessionAgentConfig;
   rewindLimit?: number;
   onRewind?: (count: number) => string | undefined | Promise<string | undefined>;
+  onEditMessage?: (messageId: string, text: string) => void | Promise<void>;
 }
 
 interface ComposerAttachment {
@@ -207,7 +209,8 @@ function ComposerSettingPicker({ id, label, ariaLabel, value, choices, open, dis
 }
 
 export function ChatView(props: ChatViewProps) {
-  const { session, agentId = 'main', sessionAgents = [], allSessions = [], messages, messagesLoading = false, streaming, thinking, workBlocks = [], isStreaming, streamingTurnId = null, activeAgentTokens, sessionStatus, compacting = false, models, modelsLoading, modelError, onSendMessage, onAbort, onRefreshModels, onModelChange, onThinkingChange, onPermissionChange, onRunSlashCommand, pendingApprovals = [], onResolveApproval, globalApprovals = [], onResolveGlobalApproval, onApprovalPermissionChange, approvalSessionTitles = {}, approvalResolvingIds = new Set(), approvalErrors = {}, onOpenApprovalSession, showApprovalPanel = true, pendingQuestions = [], onResolveQuestion, onDismissQuestion, queuedPrompts = [], onCancelQueuedPrompt, todos = [], onGoalControl, draftAgentConfig, rewindLimit = 10, onRewind, browserPermissionsOverride, onResolveBrowserPermissionOverride } = props;
+  const manager = props.manager === true;
+  const { session, agentId = 'main', sessionAgents = [], allSessions = [], messages, messagesLoading = false, streaming, thinking, workBlocks = [], isStreaming, streamingTurnId = null, activeAgentTokens, sessionStatus, compacting = false, models, modelsLoading, modelError, onSendMessage, onAbort, onRefreshModels, onModelChange, onThinkingChange, onPermissionChange, onRunSlashCommand, pendingApprovals = [], onResolveApproval, globalApprovals = [], onResolveGlobalApproval, onApprovalPermissionChange, approvalSessionTitles = {}, approvalResolvingIds = new Set(), approvalErrors = {}, onOpenApprovalSession, showApprovalPanel = true, pendingQuestions = [], onResolveQuestion, onDismissQuestion, queuedPrompts = [], onCancelQueuedPrompt, todos = [], onGoalControl, draftAgentConfig, rewindLimit = 10, onRewind, onEditMessage, browserPermissionsOverride, onResolveBrowserPermissionOverride } = props;
   const { tr } = useI18n();
   const localBrowserPermissions = useBrowserPermissions();
   const browserPermissions = browserPermissionsOverride === undefined
@@ -290,7 +293,7 @@ export function ChatView(props: ChatViewProps) {
     })),
   ];
   const thinkingChoices: ComposerSettingChoice[] = composerThinking.choices.map(choice => ({ value: choice.value, label: choice.value }));
-  const commandSuggestions = chatSlashCommandSuggestions(input);
+  const commandSuggestions = chatSlashCommandSuggestions(input).filter(command => !manager || command.name !== 'goal');
   const commandMenuOpen = !commandMenuDismissed && commandSuggestions.length > 0;
   const imageCapable = modelSupportsImageInput(selectedModel);
   const imageCapableRef = useRef(imageCapable);
@@ -322,6 +325,10 @@ export function ChatView(props: ChatViewProps) {
     currentTurn.response = compactTurnPreview(message.text) || workBlockPreview(message.workBlocks);
   }
   const latestTurnId = turnPreviews.at(-1)?.turn.id ?? null;
+  const latestUserMessage = [...messages].reverse().find(message =>
+    message.role === 'user' && (message.originKind === undefined || message.originKind === 'user'),
+  );
+  const canEditMessages = Boolean(session && onEditMessage && !isStreaming && !compacting && sessionStatus?.status === 'idle' && !messages.some(message => message.originKind === 'compaction_summary'));
   const highlightedTurnId = hoveredTurnId ?? activeTurnId ?? latestTurnId;
   let latestUserStartedAt: number | undefined;
   const presentedMessages = messages.map(message => {
@@ -609,7 +616,7 @@ export function ChatView(props: ChatViewProps) {
       const executionOptions: PromptExecutionOptions = {
         model: selectedModelId,
         thinking: selectedThinking,
-        loopMode: loopEnabled ? true : undefined,
+        loopMode: !manager && loopEnabled ? true : undefined,
       };
       const accepted = await onSendMessage(text, promptAttachments, behavior, executionOptions);
       if (accepted !== false) {
@@ -620,7 +627,7 @@ export function ChatView(props: ChatViewProps) {
     } finally {
       if (behavior === 'steer') setSteering(false);
     }
-  }, [attachments, attachmentsLoading, imageCapable, input, loopEnabled, onSendMessage, selectedModelId, selectedThinking, steering, tr]);
+  }, [attachments, attachmentsLoading, imageCapable, input, loopEnabled, manager, onSendMessage, selectedModelId, selectedThinking, steering, tr]);
 
   const handleLoopToggle = useCallback((enabled: boolean) => {
     setLoopEnabled(enabled);
@@ -671,6 +678,10 @@ export function ChatView(props: ChatViewProps) {
 
   const runSlashCommand = async () => {
     const resolution = resolveChatSlashCommand(input);
+    if (manager && /^\/goal(?:\s|$)/i.test(input.trim())) {
+      setCommandNotice(tr('Goals are available in task conversations.', '请在任务会话中启动目标。'));
+      return;
+    }
     if (resolution.kind === 'none') {
       setCommandNotice(tr('Unknown slash command.', '未知的斜杠命令。'));
       return;
@@ -874,11 +885,24 @@ export function ChatView(props: ChatViewProps) {
     return () => { disposed = true; };
   }, [currentSessionId, agentId]);
 
+  const placeholder = manager ? tr('Describe a new task or follow up on an existing one…', '描述新需求，或继续跟进已有任务…')
+    : session ? tr('Ask Nori about this project…', '向 Nori 询问此项目…') : tr('Describe what you want to work on…', '告诉 Nori 你想做什么…');
   return <section className="chat-view" aria-label={tr('Conversation', '对话')}>
     <div className="chat-messages-shell">
     <div className="chat-messages" ref={messagesScrollRef} onScroll={handleMessagesScroll}>
       {messages.length > 0 && agentSystemPrompt !== null && <ContextInjectionRow block={{ id: 'agent-system-prompt', type: 'context', source: 'system-prompt', content: agentSystemPrompt }} label={tr('System prompt', '系统提示词')}/>}
-      {messagesLoading ? <div className="chat-history-loading" role="status"><span className="spinner"/><strong>{tr('Loading conversation…', '正在加载会话…')}</strong></div> : messages.length === 0 ? <div className="chat-welcome"><div className="welcome-mark"><Icon name="sparkles" size={27}/></div><span className="eyebrow">{tr('Your thoughtful coding partner', '你的智能编程伙伴')}</span><h2>{session ? tr('What should we make better?', '我们要改进什么？') : tr('What would you like to work on?', '你想从哪里开始？')}</h2><p>{session ? tr('Ask Nori to inspect code, plan a feature, fix a bug, or validate an API integration.', '让 Nori 检查代码、规划功能、修复缺陷或验证 API 集成。') : tr('Choose a project folder to start a new task, or open an existing conversation from the sidebar. You can also type below now.', '选择一个项目文件夹开始新任务，或打开已有对话。你也可以直接在下方输入。')}</p><UsageOverview sessions={allSessions} models={models}/><div className="starter-grid">{STARTERS.map(item => <button key={item.title} className="starter-card" onClick={() => void handleSend(tr(item.prompt, item.promptZh))}><Icon name="sparkles" size={16}/><span><strong>{tr(item.title, item.titleZh)}</strong><small>{tr(item.prompt, item.promptZh)}</small></span></button>)}</div></div> : presentedMessages.map(({ message, workStartedAt }) => <MessageBubble key={message.id} message={message} sessionAgents={sessionAgents} workStartedAt={workStartedAt} rewindCount={rewindCounts.get(message.id)} rewindDisabled={isStreaming || rewinding} onRewind={requestRewind} live={message.id === continuationMessageId ? { streaming, thinking, workBlocks, stopping, waitingForPermission, onAbort: handleAbort } : undefined}/>) }
+      {messagesLoading ? <div className="chat-history-loading" role="status"><span className="spinner"/><strong>{tr('Loading conversation…', '正在加载会话…')}</strong></div>
+        : messages.length === 0 && manager ? <div className="chat-welcome manager-welcome">
+          <h2>{tr('What should I follow up on?', '有什么事需要我跟进？')}</h2>
+        </div>
+        : messages.length === 0 ? <div className="chat-welcome">
+          <div className="welcome-mark"><Icon name="sparkles" size={27}/></div>
+          <span className="eyebrow">{tr('Your thoughtful coding partner', '你的智能编程伙伴')}</span>
+          <h2>{session ? tr('What should we make better?', '我们要改进什么？') : tr('What would you like to work on?', '你想从哪里开始？')}</h2>
+          {session && <p>{tr('Ask Nori to inspect code, plan a feature, fix a bug, or validate an API integration.', '让 Nori 检查代码、规划功能、修复缺陷或验证 API 集成。')}</p>}
+          <UsageOverview sessions={allSessions} models={models}/>
+          <div className="starter-grid">{STARTERS.map(item => <button key={item.title} className="starter-card" onClick={() => void handleSend(tr(item.prompt, item.promptZh))}><Icon name="sparkles" size={16}/><span><strong>{tr(item.title, item.titleZh)}</strong><small>{tr(item.prompt, item.promptZh)}</small></span></button>)}</div>
+        </div> : presentedMessages.map(({ message, workStartedAt }) => <MessageBubble manager={manager} key={message.id} message={message} sessionAgents={sessionAgents} workStartedAt={workStartedAt} rewindCount={rewindCounts.get(message.id)} rewindDisabled={isStreaming || rewinding} onRewind={requestRewind} canEdit={canEditMessages && message.id === latestUserMessage?.id} onEdit={onEditMessage} live={message.id === continuationMessageId ? { streaming, thinking, workBlocks, stopping, waitingForPermission, onAbort: handleAbort } : undefined}/>)}
 
       {isStreaming && !streamingContinuesAssistant && <div className="chat-message chat-message-assistant chat-message-streaming"><div className="message-body"><div className="chat-message-role">Nori <span>{waitingForPermission ? tr('waiting for permission', '等待授权') : tr('working', '工作中')}</span></div>{standaloneLiveBlocks.length > 0 ? <WorkStream blocks={standaloneLiveBlocks} live activeProgressId={standaloneLiveProgressId} startedAt={latestUserStartedAt}/> : <div className="chat-message-content"><span className="thinking-label">{tr('Waiting for model output…', '等待模型输出…')}</span><span className="streaming-cursor"/></div>}{streaming && <div className="message-token-usage">{tr('Live output', '实时输出')} ~{formatTokens(estimateStreamingTokens(streaming))} tokens</div>}<button className="chat-abort-btn" onClick={() => void handleAbort()} disabled={stopping}><Icon name="stop" size={13}/> {stopping ? tr('Stopping…', '正在停止…') : tr('Stop response', '停止回复')}</button></div></div>}
       <div ref={messagesEndRef}/>
@@ -921,12 +945,12 @@ export function ChatView(props: ChatViewProps) {
       {commandMenuOpen && <div className="composer-command-menu" id="composer-command-menu" role="listbox" aria-label={tr('Slash commands', '斜杠命令')}>
         {commandSuggestions.map((command, index) => <button key={command.name} type="button" id={`composer-command-${command.name}`} role="option" aria-selected={index === commandSelection} className={index === commandSelection ? 'active' : ''} onMouseDown={event => event.preventDefault()} onClick={() => selectSlashCommand(command)}><code>/{command.name}{command.argumentHint ? ` ${command.argumentHint}` : ''}</code><span>{tr(command.description, command.descriptionZh)}</span></button>)}
       </div>}
-      <textarea ref={inputRef} className="chat-input" placeholder={session ? tr('Ask Nori about this project…', '向 Nori 询问此项目…') : tr('Describe what you want to work on…', '告诉 Nori 你想做什么…')} value={input} onFocus={() => { void restoreRewindFocus(); }} onChange={event => { rewindCaretRef.current = null; setInput(event.target.value); setCommandMenuDismissed(false); setCommandSelection(0); setCommandNotice(null); }} onKeyDown={handleKeyDown} onPaste={handlePaste} rows={1} aria-label={tr('Message Nori', '向 Nori 发送消息')} aria-autocomplete="list" aria-expanded={commandMenuOpen} aria-controls={commandMenuOpen ? 'composer-command-menu' : undefined} aria-activedescendant={commandMenuOpen ? `composer-command-${commandSuggestions[commandSelection]?.name ?? commandSuggestions[0]?.name}` : undefined}/>
+      <textarea ref={inputRef} className="chat-input" placeholder={placeholder} value={input} onFocus={() => { void restoreRewindFocus(); }} onChange={event => { rewindCaretRef.current = null; setInput(event.target.value); setCommandMenuDismissed(false); setCommandSelection(0); setCommandNotice(null); }} onKeyDown={handleKeyDown} onPaste={handlePaste} rows={1} aria-label={tr('Message Nori', '向 Nori 发送消息')} aria-autocomplete="list" aria-expanded={commandMenuOpen} aria-controls={commandMenuOpen ? 'composer-command-menu' : undefined} aria-activedescendant={commandMenuOpen ? `composer-command-${commandSuggestions[commandSelection]?.name ?? commandSuggestions[0]?.name}` : undefined}/>
       <div className="composer-toolbar">
         <div className="composer-toolbar-left">
           <input ref={imageInputRef} className="composer-image-input" type="file" multiple onChange={event => { if (event.target.files) void addFiles(event.target.files); event.target.value = ''; }}/>
           <button type="button" className="composer-image-button" onClick={() => imageInputRef.current?.click()} disabled={attachmentsLoading || attachments.length >= 6 || commandRunning} title={tr('Attach files', '添加文件')} aria-label={tr('Attach files', '添加文件')}><Icon name="plus" size={18}/></button>
-          {session && <button type="button" className="composer-icon-trigger" onClick={() => setIdentityOpen(true)} title={tr('Session settings', '会话设置')} aria-label={tr('Session settings', '会话设置')}><Icon name="settings" size={16}/></button>}
+          {session && !manager && <button type="button" className="composer-icon-trigger" onClick={() => setIdentityOpen(true)} title={tr('Session settings', '会话设置')} aria-label={tr('Session settings', '会话设置')}><Icon name="settings" size={16}/></button>}
           <div className={`composer-control-popover composer-permission-menu${permissionMenuOpen ? ' open' : ''}`} ref={permissionMenuRef}>
             <button type="button" className={`composer-icon-trigger permission-${selectedPermission}`} onClick={() => { setPermissionMenuOpen(previous => !previous); setModelMenuOpen(false); setModelSettingOpen(null); }} title={tr(`Permission: ${selectedPermissionLabel}`, `权限：${selectedPermissionLabel}`)} aria-label={tr(`Permission: ${selectedPermissionLabel}`, `权限：${selectedPermissionLabel}`)} aria-expanded={permissionMenuOpen}><Icon name="shield" size={16}/></button>
             <div className="composer-permission-popover" role="menu" aria-hidden={!permissionMenuOpen}>
@@ -937,10 +961,10 @@ export function ChatView(props: ChatViewProps) {
               ]).map(option => <button type="button" role="menuitemradio" aria-checked={selectedPermission === option.value} key={option.value} disabled={isStreaming} onClick={() => { void onPermissionChange(option.value); setPermissionMenuOpen(false); }}><span className={`permission-option-icon permission-${option.value}`}><Icon name="shield" size={14}/></span><span><strong>{option.label}</strong><small>{option.detail}</small></span>{selectedPermission === option.value && <Icon name="check" size={13}/>}</button>)}
             </div>
           </div>
-          <div className="composer-mode-options">
+          {!manager && <div className="composer-mode-options">
             <label className="loop-mode-toggle" title={tr('Create a goal before this request so Nori continues through the Loop state machine.', '发送后先创建 Goal，并由 Loop 状态机持续执行。')}><input type="checkbox" checked={loopEnabled} onChange={event => handleLoopToggle(event.target.checked)}/><span>Loop</span></label>
-          </div>
-          <SkillPicker sessionId={session?.id ?? null} disabled={isStreaming}/>
+          </div>}
+          {!manager && <SkillPicker sessionId={session?.id ?? null} disabled={isStreaming}/>}
         </div>
         <div className="composer-toolbar-center">
           <SessionUsageBar status={sessionStatus} compacting={compacting} treeTokens={activeAgentTokens} />
@@ -980,7 +1004,7 @@ export function ChatView(props: ChatViewProps) {
         <footer><button type="button" onClick={() => setRewindRequest(null)}>{tr('Cancel', '取消')}</button><button type="button" className="primary" autoFocus onClick={() => void confirmRewind()}>{tr('Rewind', '回溯')}</button></footer>
       </section>
     </div>}
-    {identityOpen && session && <SessionIdentityDrawer session={session} onClose={() => setIdentityOpen(false)} />}
+    {!manager && identityOpen && session && <SessionIdentityDrawer session={session} onClose={() => setIdentityOpen(false)} />}
   </section>;
 }
 
@@ -1045,10 +1069,15 @@ function discussionSpeakerRoleLabel(
   }
 }
 
-function MessageBubble({ message, sessionAgents, workStartedAt, rewindCount, rewindDisabled = false, onRewind, live }: { message: ChatMessage; sessionAgents: readonly SessionAgent[]; workStartedAt?: number; rewindCount?: number; rewindDisabled?: boolean; onRewind?: (count: number) => void | Promise<void>; live?: LiveAssistantContinuation }) {
+function MessageBubble({ manager, message, sessionAgents, workStartedAt, rewindCount, rewindDisabled = false, onRewind, canEdit = false, onEdit, live }: { manager: boolean; message: ChatMessage; sessionAgents: readonly SessionAgent[]; workStartedAt?: number; rewindCount?: number; rewindDisabled?: boolean; onRewind?: (count: number) => void | Promise<void>; canEdit?: boolean; onEdit?: (messageId: string, text: string) => void | Promise<void>; live?: LiveAssistantContinuation }) {
   const { tr } = useI18n();
+  const [editing, setEditing] = useState(false);
+  const [editText, setEditText] = useState(message.text);
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const isUser = message.role === 'user';
   const isSystem = message.role === 'system';
+  const capsule = message.capsuleRole ?? (isUser ? 'user' : !isSystem && !live ? manager ? 'manager' : 'task' : undefined);
   const isDiscussion = message.kind === 'discussion';
   const tools = message.toolCalls ?? [];
   const storedBlocks = (message.workBlocks ?? [
@@ -1071,14 +1100,29 @@ function MessageBubble({ message, sessionAgents, workStartedAt, rewindCount, rew
     ? Math.max(0, completedAt - workStartedAt)
     : undefined;
   const discussionName = discussionSpeakerDisplayName(message.speaker, sessionAgents, tr);
-  return <article data-chat-turn-id={isUser ? message.id : undefined} className={'chat-message ' + (isUser ? 'chat-message-user' : isDiscussion ? 'chat-message-discussion' : isSystem ? 'chat-message-system' : 'chat-message-assistant') + (live ? ' chat-message-streaming' : '')}>
-    {isSystem && <div className="message-avatar"><span>{isDiscussion ? '·' : '!'}</span></div>}<div className="message-body">{(!isUser || (rewindCount !== undefined && onRewind !== undefined)) && <div className="chat-message-role">{!isUser && (isDiscussion ? `${discussionName} · ${discussionSpeakerRoleLabel(message.speaker?.from, tr)}` : isSystem ? tr('System', '系统') : <>Nori{live ? <span>{live.waitingForPermission ? tr('waiting for permission', '等待授权') : tr('working', '工作中')}</span> : null}</>)}{isUser && rewindCount && onRewind && <button className="message-rewind-btn" disabled={rewindDisabled} onClick={() => { void onRewind(rewindCount); }} title={tr('Rewind to before this prompt', '回溯到此提问之前')}><Icon name="refresh" size={12}/>{tr('Rewind', '回溯')}</button>}</div>}
+  const hasAttachments = (message.images?.length ?? 0) > 0 || (message.files?.length ?? 0) > 0;
+  const saveEdit = async () => {
+    const text = editText.trim();
+    if (!onEdit || !text || editBusy) return;
+    setEditBusy(true);
+    setEditError(null);
+    try {
+      await onEdit(message.id, text);
+      setEditing(false);
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : tr('Could not edit message.', '无法编辑消息。'));
+    } finally {
+      setEditBusy(false);
+    }
+  };
+  return <article data-capsule={capsule} data-failure={message.capsuleFailure} data-chat-turn-id={isUser ? message.id : undefined} className={'chat-message ' + (isUser ? 'chat-message-user' : isDiscussion ? 'chat-message-discussion' : isSystem ? 'chat-message-system' : 'chat-message-assistant') + (live ? ' chat-message-streaming' : '')}>
+    {isSystem && !capsule && <div className="message-avatar"><span>{isDiscussion ? '·' : '!'}</span></div>}<div className="message-body">{(!isUser || (rewindCount !== undefined && onRewind !== undefined) || canEdit) && <div className="chat-message-role">{!isUser && (message.capsuleRole ? (message.capsuleFailure ? tr('Task interrupted', '任务中断') : message.speaker?.name ?? (capsule === 'manager' ? 'Manager' : 'Task Agent')) : isDiscussion ? `${discussionName} · ${discussionSpeakerRoleLabel(message.speaker?.from, tr)}` : isSystem ? tr('System', '系统') : <>Nori{live ? <span>{live.waitingForPermission ? tr('waiting for permission', '等待授权') : tr('working', '工作中')}</span> : null}</>)}{isUser && canEdit && !editing && <button type="button" className="message-rewind-btn" disabled={rewindDisabled || hasAttachments} onClick={() => { setEditText(message.text); setEditError(null); setEditing(true); }} title={hasAttachments ? tr('Messages with attachments cannot be edited yet', '暂不支持编辑带附件的消息') : tr('Edit latest message', '编辑最新消息')} aria-label={tr('Edit latest message', '编辑最新消息')}><Icon name="edit" size={13}/></button>}{isUser && rewindCount && onRewind && <button className="message-rewind-btn" disabled={rewindDisabled} onClick={() => { void onRewind(rewindCount); }} title={tr('Rewind to before this prompt', '回溯到此提问之前')}><Icon name="refresh" size={12}/>{tr('Rewind', '回溯')}</button>}</div>}
       {onlyContext
         ? displayedBlocks.map(block => block.type === 'context' ? <ContextInjectionRow key={block.id} block={block}/> : null)
         : hasWork ? <WorkStream blocks={displayedBlocks} live={live !== undefined} activeProgressId={liveProgressId} startedAt={workStartedAt} durationMs={live === undefined ? workDurationMs : undefined}/> : null}
       {message.images && message.images.length > 0 && <div className="chat-message-images">{message.images.map((image, index) => <img key={`${image.src.slice(0, 80)}-${String(index)}`} src={image.src} alt={image.alt} loading="lazy" />)}</div>}
       {message.files && message.files.length > 0 && <div className="composer-attachments chat-message-attachments">{message.files.map((file, index) => <div className="composer-attachment attachment-file" key={`${file.name}-${String(file.size ?? 0)}-${String(index)}`}><span className="composer-file-icon"><Icon name="files" size={19}/></span><span title={file.name}>{file.name}</span></div>)}</div>}
-      {text && <div className="chat-message-content">{isUser || isSystem ? text : <MarkdownView content={text} />}</div>}{message.usage && <TokenUsageLine usage={message.usage} />}{live && <button className="chat-abort-btn" onClick={() => void live.onAbort()} disabled={live.stopping}><Icon name="stop" size={13}/> {live.stopping ? tr('Stopping…', '正在停止…') : tr('Stop response', '停止回复')}</button>}{message.createdAt && <time className="chat-message-time">{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}
+      {editing ? <div className="message-edit"><textarea aria-label={tr('Edit message', '编辑消息')} value={editText} onChange={event => setEditText(event.target.value)} autoFocus/><div><button type="button" onClick={() => { setEditing(false); setEditError(null); }} disabled={editBusy}>{tr('Cancel', '取消')}</button><button type="button" onClick={() => void saveEdit()} disabled={editBusy || !editText.trim()}><Icon name="check" size={13}/>{editBusy ? tr('Saving…', '保存中…') : tr('Save and continue', '保存并继续')}</button></div>{editError && <p role="alert">{editError}</p>}</div> : text && <div className="chat-message-content">{isUser || (isSystem && !capsule) ? text : <MarkdownView content={text} />}</div>}{message.usage && <TokenUsageLine usage={message.usage} />}{live && <button className="chat-abort-btn" onClick={() => void live.onAbort()} disabled={live.stopping}><Icon name="stop" size={13}/> {live.stopping ? tr('Stopping…', '正在停止…') : tr('Stop response', '停止回复')}</button>}{message.createdAt && <time className="chat-message-time">{new Date(message.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>}
     </div>
   </article>;
 }

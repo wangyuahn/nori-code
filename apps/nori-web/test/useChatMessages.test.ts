@@ -496,6 +496,15 @@ describe('main transcript projection', () => {
     });
   });
 
+  it.each(['manager_assignment', 'task_capsule', 'task_failure'])('keeps %s separate from user edits and adjacent work', name => {
+    const capsule = apiMessageToChat({
+      id: name, role: 'user', content: [{ type: 'text', text: 'Result' }],
+      created_at: '2026-07-14T00:00:01.000Z', metadata: { origin: { kind: 'system_trigger', name } },
+    });
+    expect(capsule).toMatchObject({ role: 'system', text: 'Result', capsuleRole: name === 'manager_assignment' ? 'manager' : 'task', capsuleFailure: name === 'task_failure' });
+    expect(foldConversationTurns([{ id: 'one', role: 'assistant', text: 'before' }, capsule!, { id: 'two', role: 'assistant', text: 'after' }]).map(m => m.id)).toEqual(['one', name, 'two']);
+  });
+
   it('keeps ordinary user prompts and team discussion messages out of context injections', () => {
     const user = apiMessageToChat(message({ role: 'user', text: '普通用户消息', originKind: 'user' }));
     const teamSpeak = apiMessageToChat({

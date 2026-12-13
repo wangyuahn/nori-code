@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
@@ -24,6 +25,10 @@ const CHAT_MIN_WIDTH = 360;
 const INSPECTOR_CHAT_GAP = 14;
 
 interface CodeViewProps {
+  inspectorActions?: HTMLElement | null;
+  activityTool?: ReactNode;
+  manager?: boolean;
+  legacyCollaboration?: boolean;
   session: Session | null;
   agentId?: string;
   sessionAgents?: readonly SessionAgent[];
@@ -76,11 +81,16 @@ interface CodeViewProps {
   draftAgentConfig?: SessionAgentConfig;
   rewindLimit?: number;
   onRewind?: (count: number) => string | undefined | Promise<string | undefined>;
+  onEditMessage?: ChatViewProps['onEditMessage'];
   onRefreshMessages?: () => Promise<void>;
   onSelectFilePath?: (path: string) => void;
 }
 
 export function CodeView({
+  inspectorActions,
+  activityTool,
+  manager = false,
+  legacyCollaboration = false,
   session,
   agentId = 'main',
   sessionAgents,
@@ -133,6 +143,7 @@ export function CodeView({
   draftAgentConfig,
   rewindLimit,
   onRewind,
+  onEditMessage,
   onRefreshMessages,
   onSelectFilePath,
 }: CodeViewProps) {
@@ -143,16 +154,15 @@ export function CodeView({
   const fileRequestRef = useRef(0);
   const layoutRef = useRef<HTMLDivElement>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
-  const { readFile, gitStatus, gitError, gitLoading, refreshGitStatus } = useFilesystem(
-    session?.id ?? null,
-    session?.metadata?.cwd,
-  );
+  const projectPath = manager && !session?.metadata?.reference_project ? undefined : session?.metadata?.cwd;
+  const workspaceId = projectPath ? session?.id ?? null : null;
+  const { readFile, gitStatus, gitError, gitLoading, refreshGitStatus } = useFilesystem(workspaceId, projectPath);
 
   useEffect(() => {
     fileRequestRef.current++;
     setFileContent(null);
     setFileLoading(false);
-  }, [session?.id]);
+  }, [session?.id, projectPath]);
 
   const refreshSelectedFile = useCallback(async () => {
     const requestId = ++fileRequestRef.current;
@@ -246,6 +256,7 @@ export function CodeView({
       style={{ '--inspector-panel-width': `${inspectorWidth}px` } as CSSProperties}
     >
       <ChatView
+        manager={manager}
         session={session}
         agentId={agentId}
         sessionAgents={sessionAgents}
@@ -293,6 +304,7 @@ export function CodeView({
         draftAgentConfig={draftAgentConfig}
         rewindLimit={rewindLimit}
         onRewind={onRewind}
+        onEditMessage={onEditMessage}
       />
       <div
         className="workspace-inspector-resizer"
@@ -312,8 +324,13 @@ export function CodeView({
         onKeyDown={resizeInspectorWithKeyboard}
       />
       <WorkspaceInspector
-        sessionId={session?.id ?? null}
-        projectPath={session?.metadata?.cwd}
+        key={session?.id}
+        inspectorActions={inspectorActions}
+        activityTool={activityTool}
+        legacyCollaboration={legacyCollaboration}
+        sessionId={workspaceId}
+        projectPath={projectPath}
+        previewSelection={selectedFile}
         path={selectedFile?.path ?? ''}
         file={fileContent}
         loading={fileLoading}

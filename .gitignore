@@ -18,6 +18,7 @@ coverage/
 .kimi-stash-dir
 plugins/cdn/
 .worktrees/
+.research/FreeHand/
 .nori-code/local.toml
 .kimi-sandbox/
 *.zip

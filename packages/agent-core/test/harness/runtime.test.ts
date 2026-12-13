@@ -23,6 +23,8 @@ import {
 } from '../../src/logging/logger';
 import { resolveLoggingConfig } from '../../src/logging/resolve-config';
 import { Session } from '../../src/session';
+import { SessionSubagentHost } from '../../src/session/subagent-host';
+import { createScriptedGenerate } from '../agent/harness/scripted-generate';
 import { testKaos } from '../fixtures/test-kaos';
 
 function requiredFlagEnv(id: string): string {
@@ -113,6 +115,211 @@ describe('KimiCore runtime config', () => {
     expect(text).toContain('experimental flags enabled');
     expect(text).toContain('micro_compaction');
     expect(text.match(/experimental flags enabled/g)).toHaveLength(1);
+  });
+
+  it('drives a correction in the same task after a report without another user turn', async () => {
+    tmp = await mkdtemp(join(tmpdir(), 'nori-manager-review-'));
+    const homeDir = join(tmp, 'home');
+    const workDir = join(tmp, 'work');
+    await mkdir(homeDir);
+    await mkdir(workDir);
+    await writeFile(join(homeDir, 'config.toml'), baseModelConfig());
+    clearExperimentalEnv();
+    const [coreRpc, sdkRpc] = createRPC<CoreAPI, SDKAPI>();
+    const core = new KimiCore(coreRpc, { homeDir });
+    const rpc = await sdkRpc({
+      emitEvent: vi.fn(),
+      requestApproval: vi.fn(async (): Promise<ApprovalResponse> => ({ decision: 'approved' })),
+      requestQuestion: vi.fn(async () => null),
+      toolCall: vi.fn(async () => ({ output: '' })),
+    });
+    const manager = await rpc.ensureManagerSession({});
+    const session = core.sessions.get(manager.id)!;
+    const host = new SessionSubagentHost(session, 'main');
+    const task = await host.createTaskSession('Login', 'Repair login.', workDir);
+    const lead = session.getReadyAgent('main')!;
+    const worker = core.sessions.get(task.sessionId)!.getReadyAgent('main')!;
+    const review = createScriptedGenerate();
+    const work = createScriptedGenerate();
+    vi.spyOn(lead, 'rawGenerate').mockImplementation(review.generate);
+    vi.spyOn(worker, 'rawGenerate').mockImplementation(work.generate);
+    for (const [id, request, result] of [
+      ['first', 'Repair login.', 'Login changed; no regression test.'],
+      ['second', 'Add the missing login test.', 'Login regression test passed.'],
+    ]) {
+      review.mockNextResponse({ type: 'function', id: `assign-${id}`, name: 'TaskSessionAssign',
+        arguments: JSON.stringify({ session_id: task.sessionId, task: request }) });
+      review.mockNextResponse({ type: 'text', text: 'Waiting for verification.' });
+      work.mockNextResponse({ type: 'text', text: 'Private progress' }, { type: 'function', id: `read-${id}`, name: 'Read',
+        arguments: JSON.stringify({ path: 'private-test-file.txt' }) });
+      work.mockNextResponse({ type: 'text', text: result! });
+    }
+    review.mockNextResponse({ type: 'text', text: 'Accepted verified login.' });
+    lead.turn.prompt([{ type: 'text', text: 'Fix login and verify it.' }]);
+    await vi.waitFor(() => {
+      expect(JSON.stringify(review.calls.at(-1)?.history)).toContain('Login regression test passed.');
+      expect(worker.turn.hasActiveTurn || lead.turn.hasActiveTurn).toBe(false);
+    }, { timeout: 3000 });
+    expect(JSON.stringify(review.calls[2]?.history)).toContain('no regression test');
+    expect(JSON.stringify(review.calls.map(call => call.history))).not.toMatch(/Private progress|private-test-file/);
+    expect(JSON.stringify(work.calls[2]?.history)).toContain('Add the missing login test.');
+    await vi.waitFor(async () => {
+      expect(await host.getTaskSessions()).toMatchObject([{
+        sessionId: task.sessionId, reportStatus: 'completed', reportReceived: true,
+        reportSummary: 'Login regression test passed.', assignedTask: undefined,
+      }]);
+    });
+    review.mockNextResponse({ type: 'text', text: 'Investigating interruption.' });
+    vi.spyOn(worker, 'rawGenerate').mockRejectedValueOnce(new Error('Simulated interruption'));
+    worker.turn.prompt([{ type: 'text', text: 'Follow-up from user' }]);
+    await vi.waitFor(async () => {
+      expect(JSON.stringify(review.calls.at(-1)?.history)).toContain('Simulated interruption');
+      expect(await host.getTaskSessions()).toMatchObject([{ reportStatus: 'blocked', reportReceived: true }]);
+    }, { timeout: 3000 });
+    await rpc.closeSession({ sessionId: task.sessionId });
+    await rpc.closeSession({ sessionId: manager.id });
+  });
+
+  it('keeps the manager conversation permanent and limits lightweight Team depth', async () => {
+    tmp = await mkdtemp(join(tmpdir(), 'kimi-core-manager-'));
+    const homeDir = join(tmp, 'home');
+    const workDir = join(tmp, 'work');
+    await mkdir(homeDir, { recursive: true });
+    await mkdir(workDir, { recursive: true });
+    await writeFile(join(homeDir, 'config.toml'), baseModelConfig());
+    clearExperimentalEnv();
+
+    const [coreRpc, sdkRpc] = createRPC<CoreAPI, SDKAPI>();
+    const core = new KimiCore(coreRpc, { homeDir });
+    const rpc = await sdkRpc({
+      emitEvent: vi.fn(),
+      requestApproval: vi.fn(async (): Promise<ApprovalResponse> => ({ decision: 'rejected' })),
+      requestQuestion: vi.fn(async () => null),
+      toolCall: vi.fn(async () => ({ output: '' })),
+    });
+
+    const manager = await rpc.ensureManagerSession({});
+    await expect(rpc.archiveSession({ sessionId: manager.id })).rejects.toMatchObject({ code: ErrorCodes.SESSION_STATE_INVALID });
+    await expect(rpc.deleteSession({ sessionId: manager.id })).rejects.toMatchObject({ code: ErrorCodes.SESSION_STATE_INVALID });
+    await expect(rpc.renameSession({ sessionId: manager.id, title: 'Renamed manager' })).rejects.toMatchObject({ code: ErrorCodes.SESSION_STATE_INVALID });
+    await expect(rpc.mountSession({ sessionId: manager.id, parentSessionId: manager.id })).rejects.toMatchObject({ code: ErrorCodes.SESSION_STATE_INVALID });
+
+    const managerSession = core.sessions.get(manager.id)!;
+    const managerHost = new SessionSubagentHost(managerSession, 'main');
+    await expect(managerHost.createTaskSession('Missing cwd', 'Must reject')).rejects.toThrow('absolute project directory');
+    await expect(managerHost.createTaskSession('Missing folder', 'Must reject', join(tmp, 'missing'))).rejects.toThrow('does not exist');
+    const task = await managerHost.createTaskSession('Task', 'Implement one bounded feature.', workDir);
+    expect(core.sessions.get(task.sessionId)?.metadata.custom).toMatchObject({
+      session_role: 'task',
+      parent_session_id: manager.id,
+      task_parent_session_id: manager.id,
+    });
+    await expect(managerHost.getTaskSessions()).resolves.toMatchObject([{
+      sessionId: task.sessionId,
+      title: 'Task',
+      cwd: workDir,
+      status: 'idle',
+      reportStatus: 'unreported',
+    }]);
+    await expect(managerHost.getTaskSessions('missing')).resolves.toEqual([]);
+    await expect(managerHost.getTaskSessions(undefined, join(tmp, 'other'))).resolves.toEqual([]);
+    await expect(managerHost.assignTaskSession('unrelated-session', 'Must reject', new AbortController().signal))
+      .rejects.toThrow('not a task conversation owned by the manager');
+    await managerHost.updateTaskSessionDescription(task.sessionId, 'Current state: implementation is underway.');
+    await expect(managerHost.getTaskSessions('underway')).resolves.toMatchObject([{
+      sessionId: task.sessionId,
+      taskDescription: 'Current state: implementation is underway.',
+    }]);
+    const taskAgent = core.sessions.get(task.sessionId)?.getReadyAgent('main');
+    expect(taskAgent?.config.systemPrompt)
+      .toContain('<task_description>\nCurrent state: implementation is underway.\n</task_description>');
+
+    const prompt = vi.spyOn(taskAgent!.turn, 'requestPrompt').mockReturnValue({ status: 'started', turnId: 1 });
+    const other = await managerHost.createTaskSession('Another task', 'Unrelated feature.', workDir);
+    const otherPrompt = vi.spyOn(core.sessions.get(other.sessionId)!.getReadyAgent('main')!.turn, 'requestPrompt');
+    const flags = vi.spyOn(managerSession.experimentalFlags, 'enabled').mockImplementation(id => id === 'legacy_collaboration');
+    await managerHost.assignTaskSession(task.sessionId, 'Apply the requested corrections.', new AbortController().signal);
+    flags.mockRestore();
+    expect(otherPrompt).not.toHaveBeenCalled();
+    expect(prompt.mock.calls[0]?.[0]).toEqual([{ type: 'text', text: 'Apply the requested corrections.' }]);
+    expect(prompt.mock.calls[0]?.[0]).toMatchObject([{ text: expect.stringContaining('Apply the requested corrections.') }]);
+    await expect(managerHost.getTaskSessions('underway')).resolves.toMatchObject([{
+      sessionId: task.sessionId,
+      taskDescription: 'Current state: implementation is underway.\n\nCurrent assignment:\nApply the requested corrections.',
+    }]);
+
+    vi.spyOn(managerHost, 'assignTeam').mockRejectedValueOnce(new Error('Task is already running.'));
+    await expect(managerHost.assignTaskSession(task.sessionId, 'Do not persist a failed assignment.', new AbortController().signal))
+      .rejects.toThrow('Task is already running.');
+    await expect(managerHost.getTaskSessions('underway')).resolves.toMatchObject([{
+      sessionId: task.sessionId,
+      taskDescription: 'Current state: implementation is underway.\n\nCurrent assignment:\nApply the requested corrections.',
+    }]);
+
+    const taskSession = core.sessions.get(task.sessionId)!;
+    const taskHost = new SessionSubagentHost(taskSession, 'main');
+    const [member] = await taskHost.createTeam([{
+      name: 'Reviewer',
+      role: 'reviewer',
+      mandate: 'Review the task changes.',
+    }]);
+    expect(member).toBeDefined();
+    if (member === undefined) throw new Error('Expected the lightweight Team member to be created.');
+    expect(core.sessions.get(member.sessionId)?.metadata.custom).toMatchObject({ session_role: 'task_member' });
+    await expect(core.sessions.get(member.sessionId)!.createMountedChild({
+      parentSessionId: member.sessionId,
+      identity: { name: 'Nested', role: 'worker', mandate: 'Nested work.' },
+    })).rejects.toMatchObject({ code: ErrorCodes.SESSION_STATE_INVALID });
+
+    const unrelated = await rpc.createSession({ workDir, model: 'default-mock' });
+    await expect(rpc.mountSession({ sessionId: unrelated.id, parentSessionId: member.sessionId }))
+      .rejects.toMatchObject({ code: ErrorCodes.SESSION_STATE_INVALID });
+    expect((await rpc.ensureManagerSession({})).id).toBe(manager.id);
+    const main = managerSession.getReadyAgent('main')!;
+    expect(main.tools.loopTools.map(tool => tool.name)).toContain('ManagerContext');
+    expect(taskAgent?.context.managerContext).toBeDefined();
+    expect(main.config.systemPrompt).toContain("MANAGER'S MEMORY");
+    expect(taskAgent?.config.systemPrompt).toContain('.nori/MEMORY');
+    expect(taskAgent?.config.systemPrompt).not.toContain('nori_memory_');
+    main.context.appendUserMessage([{ type: 'text', text: 'Original requirements' }]);
+    main.context.appendUserMessage([{ type: 'text', text: 'Latest correction' }]);
+    await main.context.managerContext!.rewrite(main.context.history, 'First summary');
+    expect(JSON.stringify(main.context.messages)).not.toContain('Original requirements');
+    expect(JSON.stringify(main.context.history)).toContain('Original requirements');
+    await rpc.closeSession({ sessionId: task.sessionId });
+    await rpc.closeSession({ sessionId: manager.id });
+    expect((await rpc.ensureManagerSession({})).title).toBe('Nori');
+    const restored = core.sessions.get(manager.id)!;
+    const context = restored.getReadyAgent('main')!.context;
+    const store = context.managerContext!;
+    await store.reload(context.history);
+    expect(JSON.stringify(context.messages)).toContain('First summary');
+    expect(JSON.stringify(context.strictMessages)).toContain('Latest correction');
+    await store.rewrite(context.history, 'Updated summary');
+    expect(JSON.stringify(context.messages)).not.toContain('First summary');
+    const path = join(restored.getReadyAgent('main')!.homedir!, 'manager-context.json');
+    const doc = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...doc, summary: 'Edited on disk' }));
+    await store.reload(context.history);
+    expect(JSON.stringify(context.messages)).toContain('Edited on disk');
+    await writeFile(path, '{');
+    await expect(store.reload(context.history)).rejects.toThrow();
+    expect(JSON.stringify(context.messages)).toContain('Edited on disk');
+    await writeFile(path, JSON.stringify({ ...doc, digest: '0'.repeat(64) }));
+    await store.reload(context.history);
+    expect(JSON.stringify(context.messages)).toContain('Original requirements');
+    await store.rewrite(context.history, 'Summary before reset');
+    await store.rewrite(context.history, null);
+    expect(JSON.stringify(context.messages)).toContain('Original requirements');
+    const resumedHost = new SessionSubagentHost(restored, 'main');
+    await resumedHost.updateTaskSessionDescription(task.sessionId, 'Verify after restart.');
+    const resumedTask = core.sessions.get(task.sessionId)!.getReadyAgent('main')!;
+    expect(resumedTask.config.systemPrompt).toContain('Verify after restart.');
+    const followUp = vi.spyOn(resumedTask.turn, 'requestPrompt').mockReturnValue({ status: 'started', turnId: 2 });
+    await resumedHost.assignTaskSession(task.sessionId, 'Fix the remaining issue.', new AbortController().signal);
+    expect(followUp.mock.calls[0]?.[0]).toMatchObject([{ text: expect.stringContaining('Fix the remaining issue.') }]);
+    await rpc.closeSession({ sessionId: task.sessionId });
+    await expect(resumedHost.getTaskSessions('Verify after restart')).resolves.toMatchObject([{ sessionId: task.sessionId }]);
   });
 
   it('resolves experimental flags from each core config independently', async () => {

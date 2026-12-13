@@ -37,6 +37,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { pino } from 'pino';
+import { ICoreProcessService } from '@nori-code/agent-core';
+import { editMessageResponseSchema } from '@nori-code/protocol';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { IRestGateway, startServer, type RunningServer } from '../src';
@@ -250,5 +252,64 @@ describe('GET /api/v1/sessions/{session_id}/messages/{message_id} — get (W7.1 
     });
     const env = envelopeOf<unknown>(res.json());
     expect(env.code).toBe(40401);
+  });
+});
+
+describe('PATCH /api/v1/sessions/{session_id}/messages/{message_id} — edit latest user message', () => {
+  it('keeps the corrected prompt after reopening and drops the superseded answer', async () => {
+    const r = await bootDaemon();
+    const sid = await createSession(r);
+    const rpc = r.services.invokeFunction(a => a.get(ICoreProcessService)).rpc;
+    await rpc.replaceHistory({ sessionId: sid, agentId: 'main', messages: [
+      { role: 'user', content: [{ type: 'text', text: 'Internal report' }], toolCalls: [], origin: { kind: 'system_trigger', name: 'team_dm' } },
+      { role: 'user', content: [{ type: 'text', text: 'Initial' }], toolCalls: [], origin: { kind: 'user' } },
+      { role: 'assistant', content: [{ type: 'text', text: 'Superseded' }], toolCalls: [] },
+    ] });
+    const url = `/api/v1/sessions/${sid}/messages`;
+    const result = await appOf(r).inject({ method: 'PATCH', url: `${url}/msg_${sid}_000001`, payload: { text: 'Corrected' } });
+    expect(result.json()).toMatchObject({ code: 0 });
+    const { messages } = editMessageResponseSchema.parse(envelopeOf(result.json()).data);
+    expect(messages).toMatchObject([{ role: 'user', content: [{ type: 'text', text: 'Corrected' }] }]);
+    await rpc.closeSession({ sessionId: sid });
+    const restored = await appOf(r).inject({ method: 'GET', url });
+    expect(restored.json()).toMatchObject({ code: 0, data: { items: [{ content: [{ text: 'Corrected' }] }] } });
+  });
+
+  it('returns validation errors for an empty replacement', async () => {
+    const r = await bootDaemon();
+    const sid = await createSession(r);
+    const res = await appOf(r).inject({
+      method: 'PATCH',
+      url: `/api/v1/sessions/${sid}/messages/msg_missing`,
+      payload: { text: '' },
+    });
+    const env = envelopeOf<unknown>(res.json());
+    expect(env.code).toBe(40001);
+    expect(env.data).toBeNull();
+  });
+
+  it('returns 40401 for an unknown session', async () => {
+    const r = await bootDaemon();
+    const res = await appOf(r).inject({
+      method: 'PATCH',
+      url: '/api/v1/sessions/sess_missing/messages/msg_missing',
+      payload: { text: 'replacement' },
+    });
+    const env = envelopeOf<unknown>(res.json());
+    expect(env.code).toBe(40401);
+    expect(env.data).toBeNull();
+  });
+
+  it('returns 40403 for a missing message in a known session', async () => {
+    const r = await bootDaemon();
+    const sid = await createSession(r);
+    const res = await appOf(r).inject({
+      method: 'PATCH',
+      url: `/api/v1/sessions/${sid}/messages/msg_missing`,
+      payload: { text: 'replacement' },
+    });
+    const env = envelopeOf<unknown>(res.json());
+    expect(env.code).toBe(40403);
+    expect(env.data).toBeNull();
   });
 });

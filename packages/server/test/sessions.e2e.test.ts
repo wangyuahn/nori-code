@@ -25,7 +25,7 @@
  * bearing piece of Chain 2).
  */
 
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -270,6 +270,66 @@ describe('POST /api/v1/sessions — create', () => {
     expect(details.length).toBeGreaterThan(0);
     // The path should reference the failed field (`metadata` or `metadata.cwd`).
     expect(details[0]!.path).toMatch(/^metadata/);
+  });
+});
+
+describe('POST /api/v1/sessions/manager — permanent manager conversation', () => {
+  it('switches the manager project tools between references and clears the selection', async () => {
+    const app = appOf(await bootDaemon());
+    const post = async <T = { metadata: { cwd: string } }>(url: string, payload: Record<string, unknown> = {}) =>
+      envelopeOf<T>((await app.inject({ method: 'POST', url: `/api/v1/sessions/${url}`, payload })).json());
+    const manager = (await post('manager')).data!;
+    for (const name of ['one', 'two']) {
+      const cwd = join(tmpDir, name);
+      mkdirSync(join(cwd, '.nori', 'MEMORY'), { recursive: true });
+      writeFileSync(join(cwd, 'file.txt'), name);
+      const updated = await post('nori-manager/profile', { metadata: { reference_project: cwd } });
+      expect(updated.data?.metadata).toMatchObject({ session_role: 'manager', reference_project: cwd });
+      const list = await post<{ items: unknown[] }>('nori-manager/fs:list', { show_hidden: true });
+      expect(list.data?.items).toContainEqual(expect.objectContaining({ name: '.nori' }));
+      expect((await post<{ content: string }>('nori-manager/fs:read', { path: 'file.txt' })).data?.content).toBe(name);
+      expect((await post('nori-manager/fs:read', { path: '../file.txt' })).code).not.toBe(0);
+    }
+    const cleared = await post('nori-manager/profile', { metadata: { reference_project: null } });
+    expect(cleared.data?.metadata.cwd).toBe(manager.metadata.cwd);
+  });
+
+  it('creates one stable manager session and restores it after archive attempts', async () => {
+    const r = await bootDaemon();
+    const firstRes = await appOf(r).inject({
+      method: 'POST',
+      url: '/api/v1/sessions/manager',
+    });
+    const firstEnv = envelopeOf<{ id: string; title: string; metadata: Record<string, unknown> }>(firstRes.json());
+    expect(firstEnv.code).toBe(0);
+    expect(firstEnv.data?.id).toBe('nori-manager');
+    expect(firstEnv.data?.title).toBe('Nori');
+    expect(firstEnv.data?.metadata['session_role']).toBe('manager');
+
+    const secondEnv = envelopeOf<{ id: string }>((await appOf(r).inject({
+      method: 'POST',
+      url: '/api/v1/sessions/manager',
+    })).json());
+    expect(secondEnv.code).toBe(0);
+    expect(secondEnv.data?.id).toBe(firstEnv.data?.id);
+
+    for (const action of ['archive', 'delete', 'unmount', 'fork']) {
+      const rejected = await appOf(r).inject({
+        method: 'POST', url: `/api/v1/sessions/nori-manager:${action}`, payload: {},
+      });
+      expect(rejected.json()).toMatchObject({ code: ErrorCode.VALIDATION_FAILED, data: null });
+    }
+
+    const restoredEnv = envelopeOf<{ id: string }>((await appOf(r).inject({
+      method: 'POST',
+      url: '/api/v1/sessions/manager',
+    })).json());
+    expect(restoredEnv.code).toBe(0);
+    expect(restoredEnv.data?.id).toBe('nori-manager');
+    await r.close();
+    const restarted = await bootDaemon();
+    const restored = await appOf(restarted).inject({ method: 'POST', url: '/api/v1/sessions/manager' });
+    expect(restored.json()).toMatchObject({ code: 0, data: { id: 'nori-manager', title: 'Nori' } });
   });
 });
 

@@ -41,6 +41,8 @@ import type {
   SteerPayload,
   StopBackgroundPayload,
   UndoHistoryPayload,
+  ReplaceHistoryPayload,
+  EditLastUserMessagePayload,
   UnregisterToolPayload,
   UpdateSessionMetadataPayload,
 } from '#/rpc';
@@ -77,6 +79,9 @@ export class SessionAPIImpl implements PromisableMethods<SessionAPI> {
     this.session.metadata = {
       ...this.session.metadata,
       ...payload.metadata,
+      custom: payload.metadata.custom?.['reference_project'] !== undefined && this.session.options.id === 'nori-manager'
+        ? { ...this.session.metadata.custom, ...payload.metadata.custom }
+        : payload.metadata.custom ?? this.session.metadata.custom,
       agents: this.session.metadata.agents,
     };
     await this.session.writeMetadata();
@@ -181,6 +186,14 @@ export class SessionAPIImpl implements PromisableMethods<SessionAPI> {
 
   async undoHistory({ agentId, ...payload }: AgentScopedPayload<UndoHistoryPayload>) {
     return (await this.getAgent(agentId)).undoHistory(payload);
+  }
+
+  async replaceHistory({ agentId, ...payload }: AgentScopedPayload<ReplaceHistoryPayload>) {
+    return (await this.getAgent(agentId)).replaceHistory(payload);
+  }
+
+  async editLastUserMessage({ agentId, ...payload }: AgentScopedPayload<EditLastUserMessagePayload>) {
+    return (await this.getAgent(agentId)).editLastUserMessage(payload);
   }
 
   async captureRewindCheckpoint({ agentId, ...payload }: AgentScopedPayload<EmptyPayload>) {

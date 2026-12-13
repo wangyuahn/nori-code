@@ -38,11 +38,14 @@ export interface TodoItem {
 
 export interface ChatMessage {
   id: string;
+  originKind?: string;
   /** Logical model turn shared by all assistant steps in one response. */
   turnId?: string;
   role: 'user' | 'assistant' | 'system';
   text: string;
   kind?: 'discussion';
+  capsuleRole?: 'manager' | 'task';
+  capsuleFailure?: boolean;
   speaker?: {
     from: 'user' | 'lead' | 'team' | 'sub' | 'system';
     id?: string;
@@ -183,6 +186,7 @@ export interface UseChatMessagesResult {
   sendMessage: (text: string, attachments?: PromptAttachment[], behavior?: 'queue' | 'steer', options?: PromptExecutionOptions) => Promise<boolean>;
   cancelQueuedPrompt: (promptId: string) => Promise<void>;
   rewindToPrompt: (count: number) => Promise<string | undefined>;
+  editLastUserMessage: (messageId: string, text: string) => Promise<void>;
   refreshMessages: () => Promise<void>;
   abort: () => Promise<boolean>;
 }
@@ -503,6 +507,15 @@ export function apiMessageToChat(m: Message): ChatMessage | null {
   const originKind = origin?.kind;
   const turnId = typeof m.metadata?.turn_id === 'string' ? m.metadata.turn_id : undefined;
   const rawText = messagePlainText(m);
+  if (m.role === 'user' && originKind === 'system_trigger' &&
+      (origin?.name === 'manager_assignment' || origin?.name === 'task_capsule' || origin?.name === 'task_failure')) {
+    const manager = origin.name === 'manager_assignment';
+    return {
+      id: m.id, turnId, role: 'system', text: rawText, createdAt: m.created_at,
+      capsuleRole: manager ? 'manager' : 'task', capsuleFailure: origin.name === 'task_failure',
+      speaker: { from: manager ? 'lead' : 'team', name: origin.speaker?.speakerName },
+    };
+  }
   // Team direct messages are internal prompt transports injected into the
   // recipient's model context. They must not reappear as human-visible chat
   // bubbles when REST history is replayed after refresh — but they ARE part of
@@ -688,6 +701,7 @@ export function apiMessageToChat(m: Message): ChatMessage | null {
 
   return {
     id: m.id,
+    originKind,
     turnId,
     role: m.role,
     text: visibleText,
@@ -736,7 +750,7 @@ export function foldConversationTurns(messages: ChatMessage[]): ChatMessage[] {
       commandRowIndex = undefined;
       continue;
     }
-    if (message.role === 'user') {
+    if (message.role === 'user' || message.capsuleRole) {
       commandRowIndex = undefined;
       folded.push(message);
       continue;
@@ -1243,6 +1257,7 @@ export function useChatMessages(
   sessionId: string | null,
   agentId = 'main',
   sessionTitle?: string,
+  legacyCollaboration = false,
 ): UseChatMessagesResult {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
@@ -1434,6 +1449,7 @@ export function useChatMessages(
   }, [agentId, applyHistoryItems, sessionId]);
 
   const refreshDepartmentChat = useCallback(async (targetSessionId = sessionId, targetAgentId = agentId) => {
+    if (!legacyCollaboration) return;
     if (!targetSessionId) return;
     try {
       const chat = await api.sessions.getDepartmentChat(targetSessionId, targetAgentId);
@@ -1443,7 +1459,7 @@ export function useChatMessages(
     } catch (error) {
       reportAppError({ source: 'api', message: error, sessionId: sessionId ?? undefined, agentId, operation: 'department chat', retryable: true });
     }
-  }, [agentId, sessionId]);
+  }, [agentId, sessionId, legacyCollaboration]);
 
   useEffect(() => {
     setMessages([]);
@@ -1500,10 +1516,10 @@ export function useChatMessages(
   // was down, so poll the log as well — `preserveEqual` keeps the identity when
   // nothing changed, so an unchanged poll causes no re-render.
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !legacyCollaboration) return;
     const timer = window.setInterval(() => { void refreshDepartmentChat(sessionId, agentId); }, 8_000);
     return () => { window.clearInterval(timer); };
-  }, [agentId, refreshDepartmentChat, sessionId]);
+  }, [agentId, refreshDepartmentChat, sessionId, legacyCollaboration]);
 
   useEffect(() => {
     const ids = [
@@ -1963,6 +1979,11 @@ export function useChatMessages(
               if (payload.patch?.['agents'] !== undefined) {
                 setAgentTreeRevision(previous => previous + 1);
               }
+              if (payload.patch?.['custom'] !== undefined) {
+                window.dispatchEvent(new CustomEvent('nori:session-metadata-updated', {
+                  detail: { sessionId, patch: payload.patch['custom'] },
+                }));
+              }
               break;
             case 'session.mount_changed':
               setAgentTreeRevision(previous => previous + 1);
@@ -2296,6 +2317,17 @@ export function useChatMessages(
     await refreshHistory(sessionId, agentId, true);
   }, [agentId, refreshHistory, sessionId]);
 
+  const editLastUserMessage = useCallback(async (messageId: string, text: string) => {
+    if (!sessionId || isStreaming) throw new Error('Wait for the conversation to become idle before editing.');
+    await api.sessions.editMessage(sessionId, messageId, text, agentId);
+    if (!hasCurrentScope(scopeRef, sessionId, agentId)) return;
+    clearDraft();
+    setPendingApprovals([]);
+    setPendingQuestions([]);
+    await refreshHistory(sessionId, agentId, true);
+    await refreshSessionStatus();
+  }, [agentId, clearDraft, isStreaming, refreshHistory, refreshSessionStatus, sessionId]);
+
   const resolveApproval = useCallback(async (
     approvalId: string,
     decision: 'approved' | 'rejected' | 'cancelled',
@@ -2342,7 +2374,7 @@ export function useChatMessages(
     await refreshQuestions();
   }, [agentId, refreshQuestions, sessionId]);
 
-  return { messages, messagesLoading, isStreaming, currentStreaming, currentThinking, currentWorkBlocks, activeTurnId, sessionStatus: statusForSession(sessionStatus, sessionStatusScopeRef.current, chatScopeKey(sessionId, agentId)), agentTreeRevision, discussionTurnAgentId, departmentChat, refreshDepartmentChat: () => refreshDepartmentChat(), refreshSessionStatus, compacting, pendingApprovals, pendingQuestions, queuedPrompts, todos, codeChanges, resolveApproval, resolveQuestion, dismissQuestion, sendMessage, cancelQueuedPrompt, rewindToPrompt, refreshMessages, abort };
+  return { messages, messagesLoading, isStreaming, currentStreaming, currentThinking, currentWorkBlocks, activeTurnId, sessionStatus: statusForSession(sessionStatus, sessionStatusScopeRef.current, chatScopeKey(sessionId, agentId)), agentTreeRevision, discussionTurnAgentId, departmentChat, refreshDepartmentChat: () => refreshDepartmentChat(), refreshSessionStatus, compacting, pendingApprovals, pendingQuestions, queuedPrompts, todos, codeChanges, resolveApproval, resolveQuestion, dismissQuestion, sendMessage, cancelQueuedPrompt, rewindToPrompt, editLastUserMessage, refreshMessages, abort };
 }
 
 export function statusForSession(

@@ -6,12 +6,12 @@ import { Icon, type IconName } from './components/Icon';
 import { useSessions, usePhaseStatus, useServerStatus } from './hooks/useApi';
 import { useChatMessages } from './hooks/useChatMessages';
 import { api, type FsEntry, type Message, type ModelCatalogItem, type PromptAttachment, type PromptExecutionOptions, type Session, type SessionActivity, type SessionAgent, type SessionAgentConfig } from './api/client';
-import { FileTree } from './components/FileTree';
 import { ProjectFolderPicker } from './components/ProjectFolderPicker';
 import { useI18n } from './i18n';
 import { modelThinkingOptions } from './utils/model-thinking';
 import { sessionAgentDisplayName } from './utils/session-agent';
-import { parentSessionIdOf, sessionsForSidebar } from './utils/session-mount';
+import { parentSessionIdOf } from './utils/session-mount';
+import { TaskActivity } from './components/TaskActivity';
 import { findAgentDiscussion } from './utils/team-discussion';
 import { loadRewindLimit } from './rewindPreferences';
 import type { ChatSlashCommandName } from './utils/chat-slash-commands';
@@ -26,32 +26,12 @@ import { reportAppError } from './utils/error-center';
 import { useGlobalErrors } from './hooks/useGlobalErrors';
 
 type View = 'chat' | 'team' | 'cron' | 'account';
-type SidebarTab = 'sessions' | 'files';
-type InitialMessage = { text: string; attachments: PromptAttachment[]; options?: PromptExecutionOptions };
 
 const NAV_ITEMS: { key: View; icon: IconName; label: string }[] = [
   { key: 'chat', icon: 'chat', label: 'Chat' },
-  { key: 'team', icon: 'graph', label: 'Team' },
   { key: 'cron', icon: 'clock', label: 'Cron Job' },
 ];
 
-const SIDEBAR_TABS: { key: SidebarTab; icon: IconName; label: string }[] = [
-  { key: 'sessions', icon: 'sessions', label: 'Sessions' },
-  { key: 'files', icon: 'files', label: 'Files' },
-];
-
-const SIDEBAR_EXPANDED_STORAGE_KEY = 'nori-sidebar-expanded';
-
-function loadSidebarExpanded(): boolean {
-  try {
-    const saved = window.localStorage.getItem(SIDEBAR_EXPANDED_STORAGE_KEY);
-    if (saved === 'true') return true;
-    if (saved === 'false') return false;
-  } catch {
-    // Use the expanded default when storage is unavailable.
-  }
-  return true;
-}
 
 function projectFolders(sessions: readonly Session[]): string[] {
   const paths: string[] = [];
@@ -62,34 +42,21 @@ function projectFolders(sessions: readonly Session[]): string[] {
   return paths;
 }
 
-function persistSidebarExpanded(expanded: boolean): void {
-  try {
-    window.localStorage.setItem(SIDEBAR_EXPANDED_STORAGE_KEY, String(expanded));
-  } catch {
-    // Keep the state in memory when storage is unavailable.
-  }
-}
 
 export function App() {
   const { tr } = useI18n();
   useGlobalErrors();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [activeView, setActiveView] = useState<View>('chat');
   const [activeAgentSelection, setActiveAgentSelection] = useState<{ sessionId: string; agent: SessionAgent } | null>(null);
   const [sessionAgents, setSessionAgents] = useState<SessionAgent[]>([]);
   const [leaderDiscussionAgents, setLeaderDiscussionAgents] = useState<SessionAgent[]>([]);
-  const [sidebarExpanded, setSidebarExpanded] = useState(loadSidebarExpanded);
-  const [sidebarWidth, setSidebarWidth] = useState(() => Math.max(220, Math.min(480, Number(localStorage.getItem('nori-sidebar-width')) || 256)));
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('sessions');
+  const [inspectorActions, setInspectorActions] = useState<HTMLDivElement | null>(null);
   const [models, setModels] = useState<ModelCatalogItem[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelError, setModelError] = useState<string | null>(null);
   const [selectedProjectFile, setSelectedProjectFile] = useState<FsEntry | null>(null);
-  const [selectedProjectRoot, setSelectedProjectRoot] = useState<string | null>(null);
-  const [folderPickerOpen, setFolderPickerOpen] = useState(false);
-  const [pendingInitialMessage, setPendingInitialMessage] = useState<InitialMessage | null>(null);
-  const [pendingCreateSession, setPendingCreateSession] = useState(false);
-  const pendingProjectSelectionRef = useRef<((cwd: string) => void) | null>(null);
-  const [queuedFirstMessage, setQueuedFirstMessage] = useState<(InitialMessage & { sessionId: string }) | null>(null);
+  const [folderPicker, setFolderPicker] = useState<'project' | 'create' | null>(null);
   const [draftAgentConfig, setDraftAgentConfig] = useState<SessionAgentConfig>({
     model: '',
     thinking: 'off',
@@ -126,11 +93,10 @@ export function App() {
     return () => { disposed = true; };
   }, []);
 
-  useEffect(() => {
-    persistSidebarExpanded(sidebarExpanded);
-  }, [sidebarExpanded]);
 
   const {
+    managerId,
+    legacyCollaboration,
     sessions,
     sessionId,
     isLoading: sessionsLoading,
@@ -167,6 +133,9 @@ export function App() {
     setLeaderDiscussionAgents([]);
   }, [sessionId]);
   useEffect(() => {
+    if (!legacyCollaboration && activeView === 'team') setActiveView('chat');
+  }, [activeView, legacyCollaboration]);
+  useEffect(() => {
     if (activeAgentSelection === null || activeAgentSelection.sessionId !== sessionId) return;
     const current = sessionAgents.find(agent => agent.agent_id === activeAgentSelection.agent.agent_id);
     if (current === undefined) {
@@ -181,6 +150,7 @@ export function App() {
     }
   }, [activeAgentSelection, sessionAgents, sessionId]);
   const [activity, setActivity] = useState<readonly SessionActivity[]>([]);
+  const [taskReports, setTaskReports] = useState<Record<string, { status?: string; summary?: string; received?: boolean }>>({});
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -202,6 +172,18 @@ export function App() {
       if (timer) clearTimeout(timer);
     };
   }, []);
+  useEffect(() => {
+    const next: Record<string, { status?: string; summary?: string; received?: boolean }> = {};
+    for (const session of sessions) {
+      if (session.metadata?.parent_session_id !== managerId) continue;
+      next[session.id] = {
+        status: typeof session.metadata.team_report_status === 'string' ? session.metadata.team_report_status : undefined,
+        summary: typeof session.metadata.team_report_summary === 'string' ? session.metadata.team_report_summary : undefined,
+        received: session.metadata.team_report_received === true,
+      };
+    }
+    setTaskReports(next);
+  }, [managerId, sessions]);
   useEffect(() => {
     const requestId = ++cronCountRequestRef.current;
     if (!sessionId) {
@@ -228,21 +210,28 @@ export function App() {
     window.addEventListener('nori:session-mount-changed', onSessionMountChanged);
     return () => window.removeEventListener('nori:session-mount-changed', onSessionMountChanged);
   }, [refreshSessions]);
-  useEffect(() => { setSelectedProjectFile(null); }, [sessionId]);
-  useEffect(() => {
-    if (activeSession?.metadata?.cwd) setSelectedProjectRoot(activeSession.metadata.cwd);
-  }, [activeSession?.metadata?.cwd]);
+  const isManager = sessionId === null || sessionId === managerId;
+  const reference = activeSession?.metadata?.reference_project;
+  const selectedProjectRoot = isManager && typeof reference === 'string' ? reference : null;
+  const projectRoot = isManager ? selectedProjectRoot : activeSession?.metadata?.cwd;
+  useEffect(() => { setSelectedProjectFile(null); }, [sessionId, projectRoot]);
+  const selectReference = async (cwd: string | null) => {
+    try {
+      await updateSessionProfile(managerId, { metadata: { reference_project: cwd } });
+    } catch { /* useSessions displays the error. */ }
+  };
+  const openConversation = (id: string) => {
+    setActiveAgentSelection(null);
+    switchSession(id);
+    setActiveView('chat');
+  };
   const viewLabels: Record<View, string> = {
     chat: tr('Chat', '对话'),
     team: tr('Team', '团队'),
     cron: tr('Cron Job', '定时任务'),
-    account: tr('My profile', '我的'),
+    account: tr('Settings', '设置'),
   };
-  const sidebarLabels: Record<SidebarTab, string> = {
-    sessions: tr('Sessions', '会话'),
-    files: tr('Files', '文件'),
-  };
-  const { messages, messagesLoading, isStreaming, currentStreaming, currentThinking, currentWorkBlocks, activeTurnId, sessionStatus, agentTreeRevision, discussionTurnAgentId, departmentChat, compacting, pendingApprovals, pendingQuestions, queuedPrompts, todos, codeChanges, resolveApproval, resolveQuestion, dismissQuestion, sendMessage, cancelQueuedPrompt, rewindToPrompt, refreshMessages, abort } = useChatMessages(sessionId, activeAgentId, activeSession?.title);
+  const { messages, messagesLoading, isStreaming, currentStreaming, currentThinking, currentWorkBlocks, activeTurnId, sessionStatus, agentTreeRevision, discussionTurnAgentId, departmentChat, compacting, pendingApprovals, pendingQuestions, queuedPrompts, todos, codeChanges, resolveApproval, resolveQuestion, dismissQuestion, sendMessage, cancelQueuedPrompt, rewindToPrompt, editLastUserMessage, refreshMessages, abort } = useChatMessages(sessionId, activeAgentId, activeSession?.title, legacyCollaboration);
   const globalApprovals = useGlobalApprovals();
   // 团队智能体胶囊已删除，agent 列表改由这里直接轮询，供部门框与消息气泡使用。
   // 切换会话时由上面那个 effect 清空；这里不清，否则 agentTreeRevision 每次自增
@@ -271,7 +260,7 @@ export function App() {
     ? null
     : parentSessionIdOf(activeSession) ?? activeSession.id;
   useEffect(() => {
-    if (departmentLeaderSessionId === null || departmentLeaderSessionId === sessionId) {
+    if (!legacyCollaboration || departmentLeaderSessionId === null || departmentLeaderSessionId === sessionId) {
       setLeaderDiscussionAgents([]);
       return;
     }
@@ -290,7 +279,13 @@ export function App() {
     void load();
     const timer = window.setInterval(() => { void load(); }, 4_000);
     return () => { disposed = true; window.clearInterval(timer); };
-  }, [departmentLeaderSessionId, sessionId, agentTreeRevision]);
+  }, [departmentLeaderSessionId, sessionId, agentTreeRevision, legacyCollaboration]);
+  const activityKey = activity.map(item => item.session_id + ':' + item.status).sort().join('|');
+  useEffect(() => {
+    if (!sessionId) return;
+    const timer = window.setTimeout(() => void refreshSessions(), 350);
+    return () => window.clearTimeout(timer);
+  }, [activityKey, agentTreeRevision, sessionId, isStreaming, refreshSessions]);
   const browserPermissions = useBrowserPermissions();
   const departmentAgents = useMemo(
     () => departmentAgentsFromSessions(sessions, activeSession),
@@ -325,12 +320,6 @@ export function App() {
     return () => window.removeEventListener('nori:rewind-limit-changed', onLimitChanged);
   }, []);
 
-  useEffect(() => {
-    if (!queuedFirstMessage || queuedFirstMessage.sessionId !== sessionId) return;
-    const queued = queuedFirstMessage;
-    setQueuedFirstMessage(null);
-    void sendMessage(queued.text, queued.attachments, 'queue', queued.options);
-  }, [queuedFirstMessage, sendMessage, sessionId]);
 
   const refreshModels = async () => {
     setModelsLoading(true);
@@ -416,61 +405,10 @@ export function App() {
     await updateActiveAgentProfile({ goal_control: action });
   };
 
-  const createTopLevelSession = useCallback(async (
-    cwd: string,
-  ) => {
-    return createNewSession({
-      cwd,
-      smart_title: true,
-      agent_config: {
-        model: draftAgentConfig.model?.trim() || undefined,
-        thinking: draftAgentConfig.thinking,
-        permission_mode: draftAgentConfig.permission_mode,
-      },
-    });
-  }, [createNewSession, draftAgentConfig]);
-
-  const createConversation = async (cwd: string, firstMessage?: InitialMessage) => {
-    setSelectedProjectRoot(cwd);
-    const createdId = await createTopLevelSession(cwd);
-    if (createdId && firstMessage) setQueuedFirstMessage({ sessionId: createdId, ...firstMessage });
-    return createdId !== null;
-  };
-
-  const chooseProject = async (firstMessage?: InitialMessage, options?: { createSession?: boolean }) => {
-    if (window.noriDesktop?.selectProjectDirectory) {
-      const cwd = await window.noriDesktop.selectProjectDirectory();
-      if (!cwd) return false;
-      if (firstMessage) return createConversation(cwd, firstMessage);
-      if (options?.createSession || pendingCreateSession) {
-        setPendingCreateSession(false);
-        const created = await createConversation(cwd);
-        if (created) setActiveView('chat');
-        return created;
-      }
-      setSelectedProjectRoot(cwd);
-      switchSession(null);
-      return true;
-    }
-    setPendingInitialMessage(firstMessage ?? null);
-    setFolderPickerOpen(true);
-    return false;
-  };
-
-  const startNewConversation = () => {
-    setPendingInitialMessage(null);
-    pendingProjectSelectionRef.current = null;
-    setPendingCreateSession(true);
-    setFolderPickerOpen(true);
-  };
-
   const handleSendMessage = async (text: string, attachments: PromptAttachment[] = [], behavior: 'queue' | 'steer' = 'queue', options?: PromptExecutionOptions) => {
-    if (activeSession) {
-      return sendMessage(text, attachments, behavior, options);
-    }
-    const firstMessage = { text, attachments, options };
-    if (selectedProjectRoot) return createConversation(selectedProjectRoot, firstMessage);
-    return chooseProject(firstMessage);
+    if (!activeSession) return false;
+    const objective = isManager && selectedProjectRoot ? `[Optional project hint, not a required cwd: ${JSON.stringify(selectedProjectRoot)}]\n${text}` : text;
+    return sendMessage(objective, attachments, behavior, options);
   };
 
   const handleRunSlashCommand = async (command: ChatSlashCommandName, args: string, options?: PromptExecutionOptions) => {
@@ -482,29 +420,10 @@ export function App() {
     return sendMessage(args, [], 'queue', options);
   };
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'b') {
-        event.preventDefault();
-        setSidebarExpanded(previous => !previous);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  const selectSidebarTab = (tab: SidebarTab) => {
-    setSidebarTab(tab);
-    setActiveView('chat');
-  };
-
-  const closeSidebarOnNarrowViewport = () => {
-    if (window.innerWidth <= 760) setSidebarExpanded(false);
-  };
-
   const renderContent = () => {
     switch (activeView) {
       case 'team':
+        if (!legacyCollaboration) return null;
         return (
           <TeamPage
             session={activeSession}
@@ -523,7 +442,6 @@ export function App() {
                 );
               }
               setActiveView('chat');
-              closeSidebarOnNarrowViewport();
             }}
           />
         );
@@ -538,18 +456,22 @@ export function App() {
             </div>
           </div>
         );
-      case 'account':
-        return (
-          <div className="view-page view-page-wide account-page">
-            <div className="view-stack">
-              <AccountCenter />
-            </div>
-          </div>
-        );
       case 'chat':
       default:
         return (
           <CodeView
+            inspectorActions={inspectorActions}
+            activityTool={<TaskActivity sessions={sessions} managerId={managerId} current={sessionId}
+              activity={activity} reports={taskReports} onOpen={openConversation} loading={sessionsLoading}
+              onRefresh={refreshSessions} error={sessionsError}>
+              <SessionsList sessions={sessions.filter(item => item.id !== managerId)} sessionId={sessionId}
+                sessionsLoading={sessionsLoading} sessionsError={sessionsError} sessionsCreating={sessionsCreating}
+                onRefresh={refreshSessions} onCreateSession={() => setFolderPicker('create')}
+                onSwitchSession={openConversation} onArchiveSession={archiveSession} onDeleteSession={deleteSession}
+                onRenameSession={renameSession} onForkSession={forkSession} />
+            </TaskActivity>}
+            manager={isManager}
+            legacyCollaboration={legacyCollaboration}
             session={activeSession}
             agentId={activeAgentId}
             allSessions={sessions}
@@ -596,7 +518,6 @@ export function App() {
               setActiveAgentSelection(null);
               switchSession(mountedId ?? sourceSessionId);
               setActiveView('chat');
-              closeSidebarOnNarrowViewport();
             }}
             pendingQuestions={pendingQuestions}
             onResolveQuestion={resolveQuestion}
@@ -609,6 +530,7 @@ export function App() {
             draftAgentConfig={draftAgentConfig}
             rewindLimit={rewindLimit}
             onRewind={rewindToPrompt}
+            onEditMessage={editLastUserMessage}
             onRefreshMessages={refreshMessages}
             onSelectFilePath={path => setSelectedProjectFile({ path, name: path.replaceAll('\\', '/').split('/').at(-1) ?? path, kind: 'file', modified_at: '' })}
           />
@@ -617,129 +539,45 @@ export function App() {
   };
 
   return (
-    <div className={`app-container codex-layout${sidebarExpanded ? ' sidebar-is-expanded' : ''}`}>
-      <aside className={`sidebar${sidebarExpanded ? ' expanded' : ''}`} style={sidebarExpanded ? { width: sidebarWidth, minWidth: sidebarWidth } : undefined} aria-label={tr('Nori workspace', 'Nori 工作区')}>
-        <div className="sidebar-brand">
-          <span className="app-logo" aria-hidden="true"><span>N</span></span>
-          <span className="sidebar-brand-copy"><strong>Nori Work</strong><small>{tr('Independent workspace', '独立工作区')}</small></span>
-        </div>
-
-        <div className="sidebar-tabs sidebar-workspace-switch" role="tablist" aria-label={tr('Workspace panels', '工作区面板')}>
-          {SIDEBAR_TABS.map(tab => (
-            <button key={tab.key} className={`sidebar-tab${sidebarTab === tab.key ? ' active' : ''}`} onClick={() => selectSidebarTab(tab.key)} title={sidebarLabels[tab.key]} role="tab" aria-selected={sidebarTab === tab.key}>
-              <Icon name={tab.icon} size={16} /><span className="sidebar-tab-label">{sidebarLabels[tab.key]}</span>
-            </button>
-          ))}
-        </div>
-
-        {sidebarTab === 'sessions' && <PrimaryNavigation
-          activeView={activeView}
-          labels={viewLabels}
-          cronJobCount={cronJobCount}
-          onSelect={itemKey => {
-            setActiveView(itemKey);
-            if (itemKey === 'chat') setSidebarTab('sessions');
-            closeSidebarOnNarrowViewport();
-          }}
-        />}
-
-        <div className="sidebar-content">
-          {sidebarTab === 'sessions' && (
-            <SessionsList sessions={sessionsForSidebar(sessions, sessionId)} sessionId={sessionId} sessionsLoading={sessionsLoading} sessionsError={sessionsError} sessionsCreating={sessionsCreating} onRefresh={refreshSessions} onCreateSession={() => { startNewConversation(); }} onSwitchSession={id => { switchSession(id); setActiveView('chat'); closeSidebarOnNarrowViewport(); }} onArchiveSession={archiveSession} onDeleteSession={deleteSession} onRenameSession={renameSession} onForkSession={async (id, title) => { await forkSession(id, title); setActiveView('chat'); closeSidebarOnNarrowViewport(); }} />
-          )}
-          {sidebarTab === 'files' && <FilesSidebar session={activeSession} selectedFile={selectedProjectFile} onSelectFile={setSelectedProjectFile} />}
-        </div>
-
-        <div className="sidebar-footer-nav">
-          <button className={`sidebar-nav-item sidebar-account${activeView === 'account' ? ' active' : ''}`} onClick={() => {
-            setActiveView('account');
-          }} title={tr('My memory and settings', '我的记忆和设置')}>
-            <span className="sidebar-account-avatar"><Icon name="user" size={13}/></span><span className="sidebar-account-copy"><strong>{tr('My profile', '我的')}</strong><small>{tr('Memory and settings', '记忆和设置')}</small></span>
-          </button>
-          <button className="sidebar-nav-item sidebar-collapse-row" onClick={() => setSidebarExpanded(previous => !previous)} title={tr('Toggle sidebar (Ctrl+B)', '切换侧栏 (Ctrl+B)')}>
-            <Icon name="panel-left" size={17} /><span>{tr('Collapse sidebar', '收起侧栏')}</span><kbd>Ctrl B</kbd>
-          </button>
-        </div>
-        {sidebarExpanded && <div className="sidebar-resizer" onPointerMove={event => {
-          const bounds = event.currentTarget.getBoundingClientRect();
-          const y = Math.max(0, Math.min(bounds.height, event.clientY - bounds.top));
-          event.currentTarget.style.setProperty('--resize-highlight-y', `${y}px`);
-        }} onPointerDown={event => {
-          event.currentTarget.setPointerCapture(event.pointerId);
-          const startX = event.clientX;
-          const startWidth = sidebarWidth;
-          const move = (moveEvent: PointerEvent) => setSidebarWidth(Math.max(220, Math.min(480, startWidth + moveEvent.clientX - startX)));
-          const up = () => {
-            window.removeEventListener('pointermove', move);
-            window.removeEventListener('pointerup', up);
-            setSidebarWidth(current => { localStorage.setItem('nori-sidebar-width', String(current)); return current; });
-          };
-          window.addEventListener('pointermove', move);
-          window.addEventListener('pointerup', up, { once: true });
-        }} />}
-      </aside>
+    <div className="app-container codex-layout manager-workspace">
 
       <div className="main-area">
         <header className="top-bar">
-          <AgentBreadcrumb
-            activeView={activeView}
-            activeAgentId={activeAgentId}
-            activeAgent={activeAgent}
-            agents={displayAgents}
-            sessions={sessions}
-            sessionId={sessionId}
-            sessionTitle={activeSession?.title}
-            viewLabel={viewLabels[activeView]}
-            locationLabel={tr('Current location', '当前位置')}
-            onSelectAgent={selectSessionAgent}
-            onSelectWorkspace={() => { setActiveView('chat'); selectSessionAgent(null); }}
-            onSelectSession={(id) => { switchSession(id); setActiveView('chat'); }}
-          />
+          <button className="nori-home" title={tr('Main conversation', '主对话')} onClick={() => openConversation(managerId)}>
+            <span className="app-logo" aria-hidden="true"><span>N</span></span>Nori
+          </button>
+          {activeView === 'chat' && isManager ? <button className="project-context" onClick={() => setFolderPicker('project')} title={selectedProjectRoot ?? tr('Reference project', '参考项目')}>
+            <Icon name="folder" size={15}/><span>{selectedProjectRoot?.split(/[\\/]/).filter(Boolean).at(-1) ?? selectedProjectRoot ?? tr('Reference project', '参考项目')}</span><Icon name="chevron-down" size={12}/>
+          </button> : <strong className="current-feature">{activeView === 'chat' ? activeSession?.title : viewLabels[activeView]}</strong>}
+          {activeView === 'chat' && selectedProjectRoot && <button className="btn-icon" title={tr('Clear reference project', '清除参考项目')} onClick={() => void selectReference(null)}><Icon name="close" size={13}/></button>}
           <div className="top-bar-actions">
-            {activeView === 'chat' && <SessionTeamBar
-              session={activeSession}
-              members={departmentAgents}
-              activeAgentId={activeAgentId}
-              onSelectAgent={selectSessionAgent}
-              onOpenTeam={() => { setActiveView('team'); }}
-            />}
-            <div className="session-chip" title={activeSession?.id ?? tr('No active session', '无活动会话')}><span className={`status-dot${activeSession ? ' active' : ' idle'}`} /><span>{activeSession?.title || tr('No session', '无会话')}</span></div>
+            {activeView === 'chat' && !isManager && legacyCollaboration && <>
+              <SessionTeamBar session={activeSession} members={departmentAgents} activeAgentId={activeAgentId} onSelectAgent={selectSessionAgent} onOpenTeam={() => setActiveView('team')} />
+            </>}
+            <button className="btn-icon" title={viewLabels.cron} onClick={() => setActiveView(activeView === 'cron' ? 'chat' : 'cron')}><Icon name="clock" size={16}/>{cronJobCount || null}</button>
+            <button className="btn-icon" title={viewLabels.account} onClick={() => setSettingsOpen(true)}><Icon name="settings" size={16}/></button>
+            {activeView === 'chat' && <div className="inspector-shortcuts" ref={setInspectorActions} />}
           </div>
           <WindowControls />
         </header>
-        <main className={`content-area content-area-${activeView}`}>{renderContent()}</main>
+        <main className={`content-area content-area-${activeView}`}>
+          {sessionsError && <button className="workspace-error" onClick={() => void refreshSessions()}>{sessionsError} · {tr('Retry', '重试')}</button>}
+          {renderContent()}
+        </main>
         <StatusBar sending={isStreaming} activeAgentCount={effectiveGlobalActiveAgentCount} />
       </div>
+      {settingsOpen && <AccountCenter sessions={sessions} models={models} onClose={() => setSettingsOpen(false)}/>}
       <ErrorCenter />
       <ProjectFolderPicker
-        open={folderPickerOpen}
-        projects={projectFolders(sessions)}
-        onClose={() => {
-          setFolderPickerOpen(false);
-          setPendingInitialMessage(null);
-          setPendingCreateSession(false);
-          pendingProjectSelectionRef.current = null;
-        }}
+        purpose={folderPicker === 'create' ? 'create' : 'project'}
+        open={folderPicker !== null}
+        projects={projectFolders(sessions.filter(item => item.id !== managerId))}
+        onClose={() => setFolderPicker(null)}
         onSelect={cwd => {
-          const firstMessage = pendingInitialMessage ?? undefined;
-          const shouldCreate = pendingCreateSession;
-          const onProjectSelected = pendingProjectSelectionRef.current;
-          setFolderPickerOpen(false);
-          setPendingInitialMessage(null);
-          setPendingCreateSession(false);
-          pendingProjectSelectionRef.current = null;
-          if (firstMessage) {
-            void createConversation(cwd, firstMessage);
-          } else if (shouldCreate) {
-            void createConversation(cwd).then((created) => {
-              if (created) setActiveView('chat');
-            });
-          } else {
-            setSelectedProjectRoot(cwd);
-            switchSession(null);
-            setActiveView('chat');
-            onProjectSelected?.(cwd);
-          }
+          setFolderPicker(null);
+          if (folderPicker === 'create') {
+            void createNewSession({ cwd, smart_title: true }).then(id => { if (id) openConversation(id); });
+          } else void selectReference(cwd);
         }}
       />
     </div>
@@ -1092,7 +930,7 @@ function SessionsList({
   onArchiveSession: (id: string) => Promise<void>;
   onDeleteSession: (id: string) => Promise<void>;
   onRenameSession: (id: string, title: string) => Promise<void>;
-  onForkSession: (id: string, title?: string) => Promise<void>;
+  onForkSession: (id: string, title?: string) => Promise<Session>;
 }) {
   const { tr } = useI18n();
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(loadCollapsedSessionGroups);
@@ -1351,10 +1189,4 @@ async function exportSessionMarkdown(session: Session): Promise<boolean> {
 
 function safeDownloadName(value: string): string {
   return value.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim() || 'nori-session';
-}
-
-function FilesSidebar({ session, selectedFile, onSelectFile }: { session: Session | null; selectedFile: FsEntry | null; onSelectFile: (file: FsEntry) => void }) {
-  return <div className="sidebar-panel sidebar-files-panel">
-    <FileTree sessionId={session?.id ?? null} projectPath={session?.metadata?.cwd} selectedPath={selectedFile?.path} onSelectFile={onSelectFile} />
-  </div>;
 }

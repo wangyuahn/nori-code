@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { api, type FsDiffResponse, type FsGitStatusResponse, type FsReadResponse, type SessionAgent, type SessionAgentChatResponse } from '../api/client';
 import type { ChatMessage, CodeChange } from '../hooks/useChatMessages';
 import type { GitStatusRefreshOptions } from '../hooks/useFilesystem';
@@ -7,14 +8,15 @@ import { editLineOperationsDiff } from '../utils/edit-line-ops';
 import type { AgentDiscussion } from '../utils/team-discussion';
 import { DepartmentChatPanel, DepartmentMeetingPanel } from './DepartmentPanel';
 import { FilePreview } from './FilePreview';
+import { FileTree } from './FileTree';
 import { Icon } from './Icon';
 import { LspPanel } from './LspPanel';
 
 const TerminalPanel = lazy(() => import('./TerminalPanel').then(module => ({ default: module.TerminalPanel })));
 const BrowserPanel = lazy(() => import('./BrowserPanel').then(module => ({ default: module.BrowserPanel })));
 
-export type InspectorTab = 'preview' | 'changes' | 'browser' | 'git' | 'lsp' | 'terminal' | 'meeting' | 'chat';
-const DEFAULT_INSPECTOR_TABS: InspectorTab[] = ['changes', 'preview', 'browser', 'git', 'lsp', 'terminal', 'meeting', 'chat'];
+export type InspectorTab = 'activity' | 'files' | 'preview' | 'changes' | 'browser' | 'git' | 'lsp' | 'terminal' | 'meeting' | 'chat';
+const DEFAULT_INSPECTOR_TABS: InspectorTab[] = ['changes', 'activity', 'files', 'preview', 'browser', 'git', 'lsp', 'terminal', 'meeting', 'chat'];
 
 interface OpenInspectorTab {
   id: string;
@@ -44,8 +46,12 @@ function openToolTab(state: InspectorTabsState, tool: InspectorTab): InspectorTa
 }
 
 interface WorkspaceInspectorProps {
+  inspectorActions?: HTMLElement | null;
+  activityTool?: ReactNode;
+  legacyCollaboration?: boolean;
   sessionId: string | null;
   projectPath?: string;
+  previewSelection?: { path: string } | null;
   path: string;
   file: FsReadResponse | null;
   loading?: boolean;
@@ -72,7 +78,7 @@ interface WorkspaceInspectorProps {
   overviewFirst?: boolean;
 }
 
-export function WorkspaceInspector({ sessionId, projectPath, path, file, loading, messages, codeChanges, gitStatus, gitError, gitLoading, refreshGitStatus, refreshMessages, refreshFile, isStreaming, mainWorking = false, activeAgentCount = 0, selfAgentId = 'main', sessionAgents = [], departmentChat, discussion = null, departmentRevision = 0, onSelectFilePath, initialTab, standalone = false, overviewFirst = false }: WorkspaceInspectorProps) {
+export function WorkspaceInspector({ inspectorActions, activityTool, legacyCollaboration = true, sessionId, projectPath, previewSelection, path, file, loading, messages, codeChanges, gitStatus, gitError, gitLoading, refreshGitStatus, refreshMessages, refreshFile, isStreaming, mainWorking = false, activeAgentCount = 0, selfAgentId = 'main', sessionAgents = [], departmentChat, discussion = null, departmentRevision = 0, onSelectFilePath, initialTab, standalone = false, overviewFirst = false }: WorkspaceInspectorProps) {
   const { tr } = useI18n();
   const initialActiveTab = standalone || !overviewFirst ? initialTab ?? 'changes' : initialTab ?? null;
   const initialActiveTabId = initialActiveTab ? `${initialActiveTab}-initial` : null;
@@ -137,14 +143,19 @@ export function WorkspaceInspector({ sessionId, projectPath, path, file, loading
     ?? (leadsADepartment ? selfAgentId : null)
     ?? departmentChatLeaderAgentId
     ?? sessionId;
-  const availableTools = tabOrder;
+  const availableTools = tabOrder.filter(tool => {
+    if (tool === 'activity') return !!activityTool;
+    if (tool === 'files') return !!onSelectFilePath;
+    if (tool === 'chat' || tool === 'meeting') return legacyCollaboration;
+    return true;
+  });
   const launcherTool = tab ?? availableTools[0] ?? 'changes';
 
   // 选中一个文件就把预览推到前面——这是「点文件自动弹预览」那个行为本身。
   useEffect(() => {
     if (!path || standalone) return;
     showTool('preview');
-  }, [path, showTool, standalone]);
+  }, [path, previewSelection, showTool, standalone]);
 
   useEffect(() => {
     if (!toolPickerOpen && !launcherPickerOpen) return;
@@ -173,11 +184,11 @@ export function WorkspaceInspector({ sessionId, projectPath, path, file, loading
   // 用户手动关掉后不再抢回来）。
   useEffect(() => {
     const roundId = discussion?.discussionAgentId ?? null;
-    if (standalone || roundId === null) return;
+    if (standalone || !legacyCollaboration || roundId === null) return;
     if (autoOpenedMeetingRef.current === roundId) return;
     autoOpenedMeetingRef.current = roundId;
     showTool('meeting');
-  }, [discussion?.discussionAgentId, showTool, standalone]);
+  }, [discussion?.discussionAgentId, showTool, standalone, legacyCollaboration]);
 
   // 模型开始用浏览器：那一页得自己弹出来，不然人看不到它在点什么。
   const browserToolKey = useMemo(() => latestBrowserToolKey(messages), [messages]);
@@ -248,6 +259,8 @@ export function WorkspaceInspector({ sessionId, projectPath, path, file, loading
 
   const renderTool = (tabItem: OpenInspectorTab) => {
     const item = tabItem.tool;
+    if (item === 'activity') return activityTool;
+    if (item === 'files') return <FileTree key={projectPath} sessionId={sessionId} projectPath={projectPath} selectedPath={path} onSelectFile={entry => previewFile(entry.path)} />;
     if (item === 'preview') return <FilePreview path={path} file={file} loading={loading} revealLine={revealLine} onRefresh={refreshFile} />;
     if (item === 'changes') return <ChangesPanel sessionId={sessionId} projectPath={projectPath} status={gitStatus} messages={messages} codeChanges={codeChanges} onRefreshGitStatus={refreshGitStatus} onRefreshMessages={refreshMessages} onPreviewFile={onSelectFilePath ? previewFile : undefined} onCountChange={setTextChangeCount} />;
     if (item === 'git') return <GitPanel sessionId={sessionId} projectPath={projectPath} status={gitStatus} error={gitError} loading={gitLoading} onRefresh={refreshGitStatus} />;
@@ -263,12 +276,29 @@ export function WorkspaceInspector({ sessionId, projectPath, path, file, loading
     return <Suspense fallback={<div className="inspector-empty"><span className="spinner"/></div>}><TerminalPanel sessionId={sessionId} reuseExisting={reuseExistingTerminal} /></Suspense>;
   };
 
-  const collapseInspector = () => {
+  const collapseInspector = useCallback(() => {
     setToolPickerOpen(false);
     setLauncherPickerOpen(false);
     setExpanded(false);
     setActiveTabId(null);
-  };
+  }, [setActiveTabId]);
+
+  useEffect(() => {
+    if (!inspectorActions) return;
+    const handleKey = (event: KeyboardEvent) => {
+      if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'b' || event.defaultPrevented || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      if (tab) collapseInspector();
+      else showTool('activity');
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [inspectorActions, tab, collapseInspector, showTool]);
+
+  const tabStrip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    tabStrip.current?.querySelector('.inspector-open-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [activeTabId]);
 
   const detailContext = { path, projectPath, sessionId, gitStatus, diagnosticCount, changeCount, discussion, tr };
   const launcherMeta = inspectorTabMeta(launcherTool, tr);
@@ -293,6 +323,11 @@ export function WorkspaceInspector({ sessionId, projectPath, path, file, loading
   return <section
     className={`workspace-inspector${tab ? ' inspector-view-open' : ' inspector-overview-open'}${expanded ? ' inspector-expanded' : ''}${standalone ? ' standalone' : ''}`}
   >
+    {inspectorActions && createPortal((['files', 'activity'] as const).map(tool => {
+      const { icon, label } = inspectorTabMeta(tool, tr);
+      return <button type="button" key={tool} className="inspector-shortcut" aria-expanded={tab === tool} title={label}
+        onClick={() => tab === tool ? collapseInspector() : activateTab(tool)}><Icon name={icon} size={16}/>{label}</button>;
+    }), inspectorActions)}
     {!standalone && tab === null && <div className={`inspector-launcher-dock${launcherPickerOpen ? ' open' : ''}`} ref={launcherRef}>
       <button type="button" className="inspector-launcher" onClick={() => activateTab(launcherTool)} title={tr(`Open ${launcherMeta.label}`, `打开${launcherMeta.label}`)}>
         <Icon name={launcherMeta.icon} size={13}/>
@@ -306,7 +341,7 @@ export function WorkspaceInspector({ sessionId, projectPath, path, file, loading
     </div>}
     {(standalone || tab !== null) && <div className="inspector-stage open">
       {!standalone && <header className="inspector-panel-tabs">
-        <div className="inspector-open-tabs" role="tablist" aria-label={tr('Open inspector tools', '已打开的检查器工具')}>
+        <div ref={tabStrip} className="inspector-open-tabs" role="tablist" aria-label={tr('Open inspector tools', '已打开的检查器工具')}>
           {openTabs.map((item, index) => {
             const meta = inspectorTabMeta(item.tool, tr);
             const duplicateCount = openTabs.filter(candidate => candidate.tool === item.tool).length;
@@ -323,12 +358,12 @@ export function WorkspaceInspector({ sessionId, projectPath, path, file, loading
             <button type="button" className="inspector-add-tab" onClick={() => setToolPickerOpen(previous => !previous)} title={tr('Open tool', '打开工具')} aria-label={tr('Open tool', '打开工具')} aria-expanded={toolPickerOpen}><Icon name="plus" size={14}/></button>
             {toolPickerOpen && toolMenu(openTab)}
           </div>
-          {tab && <button type="button" className="inspector-popout" onClick={() => openInspectorWindow(tab, sessionId, path)} title={tr('Open in separate window', '在独立窗口中打开')} aria-label={tr('Open in separate window', '在独立窗口中打开')}><Icon name="external" size={14}/></button>}
+          {tab && tab !== 'activity' && <button type="button" className="inspector-popout" onClick={() => openInspectorWindow(tab, sessionId, path)} title={tr('Open in separate window', '在独立窗口中打开')} aria-label={tr('Open in separate window', '在独立窗口中打开')}><Icon name="external" size={14}/></button>}
           <button type="button" className="inspector-expand-button" onClick={() => setExpanded(previous => !previous)} title={expanded ? tr('Shrink panel', '收窄面板') : tr('Expand panel', '展开面板')} aria-label={expanded ? tr('Shrink panel', '收窄面板') : tr('Expand panel', '展开面板')} aria-pressed={expanded}><Icon name={expanded ? 'restore' : 'maximize'} size={13}/></button>
           <button type="button" className="inspector-collapse-button" onClick={collapseInspector} title={tr('Close tool panel', '关闭工具面板')} aria-label={tr('Close tool panel', '关闭工具面板')}><Icon name="close" size={14}/></button>
         </div>
       </header>}
-      {!standalone && tab !== null && <div className="inspector-stage-context">
+      {!standalone && tab !== null && tab !== 'activity' && tab !== 'files' && <div className="inspector-stage-context">
         <Icon name={inspectorTabMeta(tab, tr).icon} size={12}/>
         <strong>{inspectorTabContext(tab, detailContext)}</strong>
         {/* 没有分支/项目名时两段会退化成同一个词，那就只留一段，不画“工作区 → 工作区”。 */}
@@ -378,6 +413,7 @@ function inspectorTabContext(tab: InspectorTab, context: InspectorToolContext): 
 
 function inspectorTabDetail(tab: InspectorTab, context: InspectorToolContext): string {
   const { path, projectPath, sessionId, gitStatus, diagnosticCount, changeCount, discussion, tr } = context;
+  if (tab === 'activity' || tab === 'files') return inspectorTabMeta(tab, tr).label;
   if (tab === 'preview') return path ? splitDisplayPath(projectRelativePath(path, projectPath)).fileName : tr('No file selected', '未选择文件');
   if (tab === 'git') return gitStatus?.branch || tr('Repository', '仓库');
   if (tab === 'lsp') return diagnosticCount === undefined ? 'LSP' : tr(`${diagnosticCount} diagnostics`, `${diagnosticCount} 条诊断`);
@@ -393,6 +429,8 @@ function inspectorTabDetail(tab: InspectorTab, context: InspectorToolContext): s
 
 function inspectorTabMeta(tab: InspectorTab, tr: (en: string, zh: string) => string) {
   const values = {
+    activity: { icon: 'sessions' as const, label: tr('Activity', '活动') },
+    files: { icon: 'list' as const, label: tr('Files', '文件目录') },
     changes: { icon: 'diff' as const, label: tr('Changes', '更改') },
     preview: { icon: 'files' as const, label: tr('Preview', '预览') },
     browser: { icon: 'globe' as const, label: tr('Browser', '浏览器') },
@@ -428,7 +466,7 @@ function openInspectorWindow(tab: InspectorTab, sessionId: string | null, path: 
   params.set('inspector', tab);
   if (sessionId) params.set('session', sessionId);
   if (path) params.set('path', path);
-  window.open(`${window.location.pathname}${window.location.search}#${params}`, `nori-inspector-${tab}`, 'popup,width=720,height=760');
+  window.open(`${window.location.pathname}${window.location.search}#${params}`, '_blank', 'popup,width=720,height=760');
 }
 
 /**

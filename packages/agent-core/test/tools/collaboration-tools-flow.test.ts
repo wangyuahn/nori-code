@@ -49,6 +49,7 @@ import {
 } from '../../src/tools/builtin/collaboration/session-topology';
 import { executeTool } from './fixtures/execute-tool';
 import { toolContentString } from './fixtures/fake-kaos';
+import { FlagResolver } from '../../src/flags/resolver';
 
 const signal = new AbortController().signal;
 
@@ -69,8 +70,9 @@ function jsonOutput(result: { output?: unknown; isError?: boolean }): unknown {
 
 function flowSession(parts: Record<string, unknown> = {}): Session {
   return {
-    metadata: { title: 'Lead', agents: {} },
+    metadata: { title: 'Lead', agents: {}, custom: {} },
     options: { id: 'sess_lead' },
+    experimentalFlags: new FlagResolver({}, undefined, { legacy_collaboration: true }),
     assertTeamManager: vi.fn(),
     getAgentMetadata: vi.fn(() => undefined),
     teamMemberMetadata: vi.fn(() => []),

@@ -19,7 +19,7 @@ export type TeamCreateInput = z.infer<typeof TeamCreateInputSchema>;
 
 export class TeamCreateTool implements BuiltinTool<TeamCreateInput> {
   readonly name = 'TeamCreate' as const;
-  readonly description = 'Hire durable members into your own department. Each hire creates and resumes a child Session — the member itself, shown as a session card on the conversation map. Work, tools, cwd, sibling chat, and identity all live on that child Session. Each member requires a unique non-empty name, role, and mandate. Hire only who the work actually needs. Fails once the configured team depth limit is reached. Dismissing a member deletes that child session; SessionUnmount / unmount on the map detaches without deleting.';
+  readonly description = 'Create persistent helpers for independent bounded work when useful. Each helper has a unique name, role and mandate, its own context and inherited project directory. Default to executing the task yourself. Avoid overlapping file ownership. Depth is limited. Creation does not start work. Use TeamAssign next.';
   readonly parameters = toInputJsonSchema(TeamCreateInputSchema);
 
   constructor(private readonly host: SessionSubagentHost) {}
@@ -135,7 +135,7 @@ export type TeamAssignInput = z.infer<typeof TeamAssignInputSchema>;
 
 export class TeamAssignTool implements BuiltinTool<TeamAssignInput> {
   readonly name = 'TeamAssign' as const;
-  readonly description = 'Assign execution work to every member of your department. agent_id is the child session id (or the member name). Include every member exactly once; use task=null to leave one idle. At least one task must be non-null. Give two members overlapping files only after they have agreed in Discuss who owns what. Success exits Discuss and enters Code; each member must stay within its non-null assigned task and report progress, blockers, and the final result through TeamDM.';
+  readonly description = 'Assign bounded work to selected idle helpers by session id or name. Other helpers are unaffected. Include at least one concrete task and avoid overlapping write scopes. Helpers execute directly and report results through TeamDM. Reuse the same helper for follow-up corrections.';
   readonly parameters = toInputJsonSchema(TeamAssignInputSchema);
 
   constructor(private readonly host: SessionSubagentHost) {}
@@ -198,7 +198,7 @@ export type TeamDMInput = z.infer<typeof TeamDMInputSchema>;
 
 export class TeamDMTool implements BuiltinTool<TeamDMInput> {
   readonly name = 'TeamDM' as const;
-  readonly description = 'Send a private message at any time, in Discuss or Code, for coordination, handoff, progress, or a question only your parent can answer (scope, priority, a trade-off between members). Recipients are session ids (or member names): a peer in your own department, a member you hired, or your direct parent (use the parent session id or "parent"). Peers reach each other directly here — your parent is a recipient, not a relay. For a task report, set report_status to completed, blocked, or needs_decision and provide report_summary; a report always travels to your parent. Use report_status=needs_decision when you are blocked on a parent decision. Ordinary messages without report_status are never classified as reports. TeamSpeak is only for formal Discuss turns.';
+  readonly description = 'Send a private message to your parent (agent_id="parent") or a direct member by session id or name. For a task report to your parent, set report_status to completed, blocked, or needs_decision and provide report_summary with results, verification and remaining risks. Ordinary messages without report_status are not reports.';
   readonly parameters = toInputJsonSchema(TeamDMInputSchema);
 
   constructor(private readonly host: SessionSubagentHost) {}

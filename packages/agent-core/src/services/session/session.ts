@@ -50,6 +50,7 @@ export interface ISessionService {
   readonly _serviceBrand: undefined;
 
   create(input: SessionCreate, options?: SessionCreateOptions): Promise<Session>;
+  ensureManager?(): Promise<Session>;
 
   list(query: SessionListQuery): Promise<PageResponse<Session>>;
 
@@ -167,7 +168,10 @@ export function toProtocolSession(
 ): Session {
   const summaryMetadata = (summary.metadata ?? {}) as Record<string, unknown>;
   const customMetadata = (meta?.custom ?? {}) as Record<string, unknown>;
+  // The UI's workspace is independent of the permanent agent's execution cwd.
+  const reference = customMetadata['reference_project'];
   const cwd =
+    (summary.id === 'nori-manager' && typeof reference === 'string' && reference) ||
     (typeof customMetadata['cwd'] === 'string' && customMetadata['cwd']) ||
     (typeof summaryMetadata['cwd'] === 'string' && summaryMetadata['cwd']) ||
     summary.workDir;
@@ -180,6 +184,15 @@ export function toProtocolSession(
     ...customWithoutGoal,
     cwd,
   };
+  const report = customMetadata['department_team_report'];
+  if (typeof report === 'object' && report !== null) {
+    const value = report as Record<string, unknown>;
+    if (['unreported', 'completed', 'blocked', 'needs_decision'].includes(String(value['status']))) {
+      mergedMetadata['team_report_status'] = value['status'] as Session['metadata']['team_report_status'];
+      if (typeof value['summary'] === 'string') mergedMetadata['team_report_summary'] = value['summary'];
+      mergedMetadata['team_report_received'] = typeof value['receivedAt'] === 'string';
+    }
+  }
 
   const title = visibleSessionTitle(meta?.title ?? summary.title);
   const workspaceId = encodeWorkDirKey(summary.workDir);
@@ -212,6 +225,16 @@ export function toProtocolSession(
       model: summary.model ?? '',
     },
     usage,
+    usage_by_day: summary.usageByDay
+      ? Object.entries(summary.usageByDay).flatMap(([date, models]) => Object.entries(models).map(([model, tokens]) => ({
+          date,
+          model,
+          input_tokens: tokens.inputOther,
+          output_tokens: tokens.output,
+          cache_read_tokens: tokens.inputCacheRead,
+          cache_creation_tokens: tokens.inputCacheCreation,
+        })))
+      : undefined,
     permission_rules: [],
     message_count: messageCount,
     last_seq: 0,

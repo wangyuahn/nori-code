@@ -1,0 +1,36 @@
+extends: nori-agent
+name: task
+description: Persistent task execution agent
+systemPromptPath: ./task-system.md
+tools:
+  - Read
+  - Write
+  - Edit
+  - Grep
+  - Glob
+  - Bash
+  - ReadMediaFile
+  - TodoList
+  - TaskList
+  - TaskOutput
+  - TaskStop
+  - WebSearch
+  - FetchURL
+  - Browser
+  - Skill
+  - AskUserQuestion
+  - TeamCreate
+  - TeamDismiss
+  - TeamAssign
+  - TeamDM
+  - TeamStatus
+  - SessionSearch
+  - CronCreate
+  - CronDelete
+  - CronList
+  - CreateGoal
+  - GetGoal
+  - SetGoalBudget
+  - UpdateGoal
+  - mcp__*
+  - ManagerContext

@@ -3,6 +3,7 @@ import {
 } from '@nori-code/kosong';
 
 import type { Agent } from '../agent';
+import type { TurnEndResult } from '../agent/turn';
 import type { PromptOrigin } from '../agent/context';
 import { DenyAllPermissionPolicy } from '../agent/permission/policies/deny-all';
 import { InMemoryAgentRecordPersistence } from '../agent/records';
@@ -27,6 +28,7 @@ import type {
   TeamIdentity,
 } from './index';
 import TEAM_AGENT_EXECUTION_PROMPT from './team-agent-execution.md?raw';
+import { MANAGER_SESSION_ID } from './manager';
 import { directMessageRelation } from './team-tree';
 import { normalizeTeamMention, validateTeamChatMentions } from './team-chat';
 
@@ -107,6 +109,7 @@ export class SessionSubagentHost {
         const child = await this.session.createMountedChild({
           parentSessionId: mountParentId,
           identity,
+          ...(this.session.metadata.custom?.['session_role'] === 'task' ? { sessionRole: 'task_member' as const } : {}),
           teamLeaderAgentId: 'main',
         });
         created.push({
@@ -397,6 +400,69 @@ export class SessionSubagentHost {
     return this.session.options.id;
   }
 
+  async createTaskSession(name: string, mandate: string, workDir?: string) {
+    if (this.session.options.id !== MANAGER_SESSION_ID) {
+      throw new Error('Only the permanent manager conversation can create persistent task conversations.');
+    }
+    if (workDir === undefined || workDir.trim().length === 0) {
+      throw new Error('TaskSessionCreate requires an absolute project directory as cwd.');
+    }
+    return this.session.createMountedChild({
+      parentSessionId: this.session.options.id!,
+      identity: { name, role: 'task', mandate },
+      sessionRole: 'task',
+      taskDescription: mandate,
+      teamLeaderAgentId: 'main',
+      workDir,
+    });
+  }
+
+  async getTaskSessions(query?: string, cwd?: string) {
+    if (this.session.options.id !== MANAGER_SESSION_ID) {
+      throw new Error('TaskSessionStatus is available only in the permanent manager conversation.');
+    }
+    const normalizedQuery = query?.trim().toLocaleLowerCase();
+    const normalizedCwd = cwd?.trim();
+    return (await this.session.listTaskSessions()).filter((task) =>
+      (normalizedQuery === undefined || normalizedQuery.length === 0
+        || `${task.title}\n${task.sessionId}\n${task.taskDescription ?? ''}\n${task.assignedTask ?? ''}`.toLocaleLowerCase().includes(normalizedQuery))
+      && (normalizedCwd === undefined || normalizedCwd.length === 0 || task.cwd === normalizedCwd),
+    );
+  }
+
+  async updateTaskSessionDescription(sessionId: string, description: string): Promise<void> {
+    if (this.session.options.id !== MANAGER_SESSION_ID) {
+      throw new Error('Task descriptions can be managed only from the permanent manager conversation.');
+    }
+    const ownedTask = (await this.session.listTaskSessions()).some((candidate) => candidate.sessionId === sessionId);
+    if (!ownedTask) throw new Error(`Session "${sessionId}" is not a task conversation owned by the manager.`);
+    await this.session.updateTaskSessionDescription(sessionId, description.trim());
+  }
+
+  async assignTaskSession(sessionId: string, task: string, signal: AbortSignal) {
+    if (this.session.options.id !== MANAGER_SESSION_ID) {
+      throw new Error('TaskSessionAssign is available only in the permanent manager conversation.');
+    }
+    const ownedTask = (await this.session.listTaskSessions()).find((candidate) => candidate.sessionId === sessionId);
+    if (ownedTask === undefined) throw new Error(`Session "${sessionId}" is not a task conversation owned by the manager.`);
+    if (ownedTask.status === 'running') throw new Error(`Task conversation "${sessionId}" is already running.`);
+    signal.throwIfAborted();
+    const previousDescription = ownedTask.taskDescription;
+    const stableContext = previousDescription?.split('\n\nCurrent assignment:\n', 1)[0]?.trim();
+    const description = [stableContext, `Current assignment:\n${task.trim()}`]
+      .filter((part) => part !== undefined && part.length > 0)
+      .join('\n\n');
+    await this.updateTaskSessionDescription(sessionId, description);
+    try {
+      return await this.assignTeam([{ agentId: sessionId, task }], signal);
+    } catch (error) {
+      if (previousDescription !== undefined) {
+        await this.updateTaskSessionDescription(sessionId, previousDescription).catch(() => undefined);
+      }
+      throw error;
+    }
+  }
+
   async assignTeam(
     assignments: readonly TeamAssignment[],
     signal: AbortSignal,
@@ -450,13 +516,14 @@ export class SessionSubagentHost {
         if (assignedAt === undefined) {
           throw new Error(`Team member "${assignment.agentId}" is missing its assignment lease token.`);
         }
+        const legacyTeam = this.session.options.id !== MANAGER_SESSION_ID && this.session.experimentalFlags.enabled('legacy_collaboration');
         const start = await startAgentPrompt(
           assignment.agent,
           [{
             type: 'text',
-            text: `${assignment.task}\n\n${TEAM_AGENT_EXECUTION_PROMPT.trim()}`,
+            text: assignment.agent.taskAgent ? assignment.task : `${assignment.task}\n\n${legacyTeam ? TEAM_AGENT_EXECUTION_PROMPT.trim() : 'Execute this task directly. Verify the result and send one TeamDM report to your parent with report_status and report_summary. Continue future corrections in this same conversation.'}`,
           }],
-          this.teamLeadPromptOrigin(),
+          assignment.agent.taskAgent ? { kind: 'system_trigger', name: 'manager_assignment', speaker: { from: 'lead', speakerId: MANAGER_SESSION_ID, speakerName: 'Manager' } } : this.teamLeadPromptOrigin(),
           signal,
         );
         if (start.kind !== 'started') {
@@ -466,7 +533,7 @@ export class SessionSubagentHost {
         // A real prompt id always owns an active turn. Keep this guard for
         // lightweight transports/tests that stub prompt() without creating a
         // turn; there is no settlement to observe in that case.
-        if (assignment.agent.turn.hasActiveTurn) {
+        if (assignment.agent.turn.hasActiveTurn && !assignment.agent.taskAgent) {
           this.observeTeamAssignmentTurn(assignment.agentId, assignedAt, assignment.agent);
           this.session.notifyRunningTeamMember?.(assignment.agentId, assignedAt);
         }
@@ -497,6 +564,27 @@ export class SessionSubagentHost {
       }));
       throw error;
     }
+  }
+
+  async deliverTaskCapsule(result: TurnEndResult | undefined): Promise<void> {
+    const id = this.session.options.id;
+    if (!id || this.ownerAgentId !== 'main' || this.session.parentSessionId() !== MANAGER_SESSION_ID
+      || this.session.metadata.custom['task_parent_session_id'] !== MANAGER_SESSION_ID) return;
+    const failure = !result ? 'interrupted' : result.event.reason !== 'completed' ? result.event.reason
+      : result.blockedByUserPromptHook ? 'blocked' : result.stopReason === 'max_tokens' ? 'output limit'
+      : !result.finalText ? 'no final reply' : undefined;
+    const summary = failure ? `Task ${failure}${result?.event.error?.message ? ': ' + result.event.error.message.slice(0, 800) : ''}` : result!.finalText!;
+    const assignment = await this.session.saveTaskCapsule(summary, !!failure);
+    const manager = await this.resumeReachable(MANAGER_SESSION_ID);
+    const origin: PromptOrigin = { kind: 'system_trigger', name: failure ? 'task_failure' : 'task_capsule',
+      speaker: { from: 'team', speakerId: id, speakerName: this.session.metadata.title ?? id } };
+    const input = [{ type: 'text' as const, text: summary }];
+    const signal = new AbortController().signal;
+    const start = await startAgentPrompt(manager, input, origin, signal);
+    if (start.kind === 'unstarted') throw new Error('Manager could not receive task capsule.');
+    if (start.kind === 'busy') manager.turn.steer(input, origin);
+    await runAgentTurnToCompletion(manager);
+    await this.session.acknowledgeTeamReport('main', assignment);
   }
 
   private observeTeamAssignmentTurn(agentId: string, assignedAt: string, agent: Agent): void {
@@ -558,6 +646,10 @@ export class SessionSubagentHost {
       );
     }
     const { id: resolvedId, relation } = resolved.target;
+    if (resolvedId === MANAGER_SESSION_ID && relation === 'parent') throw new Error('End the turn with your final reply. Delivery to Manager is automatic.');
+    if (relation !== 'parent' && relation !== 'member' && !this.session.experimentalFlags.enabled('legacy_collaboration')) {
+      throw new Error('Peer messaging is deprecated. Report to your parent or work with your own task sessions.');
+    }
     const sender = this.session.getAgentMetadata(this.ownerAgentId);
     const reportToParent = report;
     if (reportToParent !== undefined && relation !== 'parent') {
@@ -569,7 +661,15 @@ export class SessionSubagentHost {
     // believing that work was reported even though no TeamDM was delivered.
     const recordReport = async (): Promise<void> => {
       if (reportToParent === undefined) return;
-      await this.session.recordTeamReport(this.ownerAgentId, reportToParent.status, reportToParent.summary);
+      // Capture this turn before metadata I/O: a fast manager can already be idle afterwards.
+      const reviewed = runAgentTurnToCompletion(recipient).then(() => true, () => false);
+      const assignment = this.session.currentReportAssignment(this.ownerAgentId);
+      const recorded = await this.session.recordTeamReport(this.ownerAgentId, reportToParent.status, reportToParent.summary);
+      if (recorded && assignment !== undefined) {
+        void reviewed.then(async completed => {
+          if (completed) await this.session.acknowledgeTeamReport(this.ownerAgentId, assignment);
+        }).catch(() => undefined);
+      }
     };
     // TeamDM is an internal prompt transport. Keep it in the recipient's
     // model context, but tag it distinctly so transcript projections can
@@ -594,22 +694,12 @@ export class SessionSubagentHost {
     if (recipientBusy) {
       recipient.turn.steer(input, origin);
       await recordReport();
-      if (reportToParent !== undefined) {
-        void runAgentTurnToCompletion(recipient)
-          .then(() => this.session.acknowledgeTeamReport(this.ownerAgentId))
-          .catch(() => undefined);
-      }
       return { delivered: true, processing: 'queued' };
     }
     const start = await startAgentPrompt(recipient, input, origin, signal);
     if (start.kind === 'busy') {
       recipient.turn.steer(input, origin);
       await recordReport();
-      if (reportToParent !== undefined) {
-        void runAgentTurnToCompletion(recipient)
-          .then(() => this.session.acknowledgeTeamReport(this.ownerAgentId))
-          .catch(() => undefined);
-      }
       return { delivered: true, processing: 'queued' };
     }
     // An idle recipient that never launched a turn has nothing to steer into and
@@ -619,11 +709,8 @@ export class SessionSubagentHost {
       throw new Error(`TeamDM target "${targetAgentId}" could not start a turn.`);
     }
     await recordReport();
-    await runAgentTurnToCompletion(recipient, signal);
-    if (reportToParent !== undefined) {
-      await this.session.acknowledgeTeamReport(this.ownerAgentId);
-    }
-    return { delivered: true, processing: 'completed' };
+    if (!reportToParent) void runAgentTurnToCompletion(recipient).catch(() => undefined);
+    return { delivered: true, processing: 'queued' };
   }
 
   /**

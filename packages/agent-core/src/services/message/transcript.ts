@@ -280,6 +280,16 @@ export function reduceWireRecords(records: Iterable<AgentRecord>): {
         }
         break;
       }
+      case 'context.replace_history':
+        transcript.splice(0);
+        foldedLength = 0;
+        clearFloor = 0;
+        resetOpenState();
+        push(...record.messages.map((message) => ({
+          message: message as MutableMessage,
+          time: record.time,
+        })));
+        break;
       case 'context.append_transcript_message':
         // Dynamic reminders can be needed by the current request but must not
         // accumulate in provider history. If a tool is open, hold this row

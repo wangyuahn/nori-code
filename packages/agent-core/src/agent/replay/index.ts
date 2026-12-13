@@ -64,6 +64,24 @@ export class ReplayBuilder {
     this.removeMessagesFrom(this.records, removedMessages);
   }
 
+  replaceMessages(messages: readonly ContextMessage[], replacedMessages: ReadonlySet<ContextMessage>): void {
+    if (this.frozen) return;
+    let insertionIndex = this.records.length;
+    for (let i = this.records.length - 1; i >= 0; i--) {
+      const record = this.records[i];
+      if (record?.type === 'message' && replacedMessages.has(record.message)) {
+        insertionIndex = i;
+        this.records.splice(i, 1);
+      }
+    }
+    const restored = messages.map((message) => ({
+      type: 'message' as const,
+      message,
+      time: this.agent.records.restoring?.time ?? Date.now(),
+    }));
+    this.records.splice(insertionIndex, 0, ...restored);
+  }
+
   finishRestoringRecord(type: string): boolean {
     const range = this.options.range;
     if (range === undefined) return false;

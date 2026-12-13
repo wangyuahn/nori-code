@@ -57,11 +57,6 @@ import type { WorkspaceConfig } from '../../src/tools/support/workspace';
 import { createFakeKaos, toolContentString } from './fixtures/fake-kaos';
 import { executeTool } from './fixtures/execute-tool';
 import { createBackgroundManager } from '../agent/background/helpers';
-import {
-  NoriMemorySearchInputSchema,
-  NoriMemorySearchTool,
-} from '../../src/tools/builtin/nori/nori-memory-search';
-import type { NoriMemoryProvider } from '../../src/tools/builtin/nori/types';
 
 vi.mock('../../src/tools/support/rg-locator', () => ({
   ensureRgPath: vi.fn(async () => ({ path: '/mock/rg', source: 'system-path' })),
@@ -343,7 +338,7 @@ describe('current builtin collaboration tools', () => {
     }).success).toBe(true);
     expect(TeamSpeakInputSchema.safeParse({ message: 'The cache key is stable.' }).success).toBe(true);
     expect(TeamStatusInputSchema.safeParse({}).success).toBe(true);
-    expect(assign.description).toContain('stay within its non-null assigned task');
+    expect(assign.description).toContain('avoid overlapping write scopes');
     expect(assign.description).toContain('TeamDM');
     expect(decide.description).toContain('multi-round');
     expect(speak.description).toContain('Only TeamSpeak is a formal statement');
@@ -521,63 +516,6 @@ describe('current builtin collaboration tools', () => {
     expect(result.output).toContain('not found');
   });
 
-  it('nori_memory_search exposes and executes chained retrieval', async () => {
-    const memory: NoriMemoryProvider = {
-      multiRetrieve: vi.fn(async (keywords: string[]) => {
-        if (keywords.includes('TeamAssign')) {
-          return [
-            {
-              title: 'TeamAssign ADR',
-              path: 'decisions/team-assign.md',
-              score: 3,
-              excerpt: 'TeamAssign delegates work. See [[Permission Rules]].',
-            },
-          ];
-        }
-        if (keywords.includes('Permission Rules')) {
-          return [
-            {
-              title: 'Permission Rules',
-              path: 'analysis/permission-rules.md',
-              score: 2,
-              excerpt: 'Readonly mode allows memory APIs and blocks direct writes.',
-            },
-          ];
-        }
-        return [];
-      }),
-      writeNote: vi.fn(),
-      removeNote: vi.fn(async () => false),
-    };
-    const tool = new NoriMemorySearchTool(memory);
-    const properties = (tool.parameters as { properties: Record<string, unknown> }).properties;
-
-    expect(properties).toHaveProperty('chain_depth');
-    expect(properties).toHaveProperty('follow_up_keywords');
-    expect(
-      NoriMemorySearchInputSchema.safeParse({
-        keywords: ['TeamAssign'],
-        include_linked: true,
-        link_depth: 1,
-        chain_depth: 1,
-      }).success,
-    ).toBe(true);
-
-    const result = await executeTool(
-      tool,
-      context({
-        keywords: ['TeamAssign'],
-        include_linked: true,
-        link_depth: 1,
-        chain_depth: 1,
-      }),
-    );
-
-    expect(memory.multiRetrieve).toHaveBeenCalledTimes(2);
-    expect(result.output).toContain('Found 2 unique note(s)');
-    expect(result.output).toContain('## Hop 1');
-    expect(result.output).toContain('Permission Rules');
-  });
 });
 
 describe('current builtin background tool schemas', () => {

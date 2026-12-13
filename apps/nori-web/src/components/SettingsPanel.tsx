@@ -3,6 +3,7 @@ import { api } from '../api/client';
 import { useI18n, type Locale } from '../i18n';
 import {
   DEFAULT_ACCENT,
+  applyCapsules, capsuleDefaults, loadCapsules,
   applyThemeColor,
   applyThemeMode,
   applyUiScale,
@@ -17,28 +18,17 @@ import { Icon } from './Icon';
 import { loadRewindLimit, MAX_REWIND_LIMIT, saveRewindLimit } from '../rewindPreferences';
 import { loadSoundPreferences, playNotificationSound, saveSoundPreferences } from '../notificationSounds';
 
-type MemoryProviderType = 'openai' | 'openai_responses';
-
-const MEMORY_API_FORMATS: Array<{ value: MemoryProviderType; label: string }> = [
-  { value: 'openai', label: 'OpenAI compatible' },
-  { value: 'openai_responses', label: 'OpenAI Responses compatible' },
-];
-
 export function SettingsPanel() {
+  const [colors, setColors] = useState(loadCapsules);
+  const updateColors = (value: typeof colors) => { setColors(value); applyCapsules(value); };
   const { locale, setLocale, tr } = useI18n();
   const [permissionMode, setPermissionMode] = useState('auto');
-  const [discussMode, setDiscussMode] = useState(true);
+  const [discussMode, setDiscussMode] = useState(false);
+  const [legacyCollaboration, setLegacyCollaboration] = useState(false);
   const [autoUpdate, setAutoUpdate] = useState(false);
   const [themeColor, setThemeColor] = useState(loadThemeColor);
   const [theme, setTheme] = useState<ThemeMode>(loadThemeMode);
   const [uiScale, setUiScale] = useState<UiScale>(loadUiScale);
-  const [memoryVectorEnabled, setMemoryVectorEnabled] = useState(false);
-  const [memoryProviderType, setMemoryProviderType] = useState<MemoryProviderType>('openai');
-  const [memoryBaseUrl, setMemoryBaseUrl] = useState('');
-  const [memoryModel, setMemoryModel] = useState('');
-  const [memoryHasApiKey, setMemoryHasApiKey] = useState(false);
-  const [memoryApiKey, setMemoryApiKey] = useState('');
-  const [memoryApiKeyTouched, setMemoryApiKeyTouched] = useState(false);
   const [rewindLimit, setRewindLimit] = useState(loadRewindLimit);
   const [soundPreferences, setSoundPreferences] = useState(loadSoundPreferences);
   const [maxStepsPerTurn, setMaxStepsPerTurn] = useState(0);
@@ -66,21 +56,8 @@ export function SettingsPanel() {
           : nonNegativeInteger(idleRaw),
       );
       const experimental = config.experimental as Record<string, unknown> | undefined;
+      setLegacyCollaboration(experimental?.legacy_collaboration === true);
       if (typeof experimental?.auto_update === 'boolean') setAutoUpdate(experimental.auto_update);
-      const memory = typeof config.memory === 'object' && config.memory !== null
-        ? config.memory as Record<string, unknown>
-        : {};
-      setMemoryVectorEnabled(memory.vector_enabled === true);
-      if (MEMORY_API_FORMATS.some(item => item.value === memory.provider_type)) {
-        setMemoryProviderType(memory.provider_type as MemoryProviderType);
-      } else {
-        setMemoryProviderType('openai');
-      }
-      setMemoryBaseUrl(typeof memory.base_url === 'string' ? memory.base_url : '');
-      setMemoryModel(typeof memory.model === 'string' ? memory.model : '');
-      setMemoryHasApiKey(memory.has_api_key === true);
-      setMemoryApiKey('');
-      setMemoryApiKeyTouched(false);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : tr('Failed to load settings', '加载设置失败'));
     } finally { setLoading(false); }
@@ -90,37 +67,12 @@ export function SettingsPanel() {
 
   const save = async () => {
     setSaveMessage(''); setSaveError(false);
-    if (memoryVectorEnabled) {
-      const missingFields: string[] = [];
-      if (!isHttpUrl(memoryBaseUrl)) missingFields.push(tr('a valid Base URL', '有效的 Base URL'));
-      if (!memoryModel.trim()) missingFields.push(tr('an embedding model', 'Embedding 模型'));
-      if (!memoryHasApiKey && !memoryApiKey.trim()) missingFields.push('API Key');
-      if (missingFields.length > 0) {
-        setSaveError(true);
-        setSaveMessage(
-          tr(
-            'Complete the following Memory fields before enabling vector search: ',
-            '开启向量检索前请补全以下 Memory 配置：',
-          ) + missingFields.join(tr(', ', '、')),
-        );
-        return;
-      }
-    }
-
     setSaving(true);
     try {
-      const memoryPatch: Record<string, unknown> = {
-        vector_enabled: memoryVectorEnabled,
-        provider_type: memoryProviderType,
-        base_url: memoryBaseUrl.trim(),
-        model: memoryModel.trim(),
-      };
-      if (memoryApiKeyTouched && memoryApiKey.trim()) memoryPatch.api_key = memoryApiKey.trim();
       const patch: Record<string, unknown> = {
         default_permission_mode: permissionMode,
-        default_discuss_mode: discussMode,
-        experimental: { auto_update: autoUpdate },
-        memory: memoryPatch,
+        default_discuss_mode: legacyCollaboration && discussMode,
+        experimental: { auto_update: autoUpdate, legacy_collaboration: legacyCollaboration },
         loop_control: {
           max_steps_per_turn: maxStepsPerTurn,
           goal_max_turns: goalMaxTurns,
@@ -128,9 +80,7 @@ export function SettingsPanel() {
         },
       };
       await api.updateConfig(patch);
-      if (memoryApiKeyTouched && memoryApiKey.trim()) setMemoryHasApiKey(true);
-      setMemoryApiKey('');
-      setMemoryApiKeyTouched(false);
+      window.dispatchEvent(new Event('nori:experimental-features-changed'));
       setSaveMessage(tr('Settings saved', '设置已保存'));
     } catch (error) {
       setSaveError(true);
@@ -144,9 +94,18 @@ export function SettingsPanel() {
   const changeSoundPreferences = (patch: Partial<typeof soundPreferences>) => {
     setSoundPreferences(previous => saveSoundPreferences({ ...previous, ...patch }));
   };
-  const displayedMemoryApiKey = memoryApiKeyTouched ? memoryApiKey : memoryHasApiKey ? '••••••••' : '';
 
   return <div className="settings-panel">
+    <section className="settings-card">
+      <div className="settings-card-heading"><h2>{tr('Message colors', '消息胶囊配色')}</h2></div>
+      <div className="settings-card-body capsule-options">
+        {(['user', 'manager', 'task'] as const).map(role => {
+          const label = { user: tr('You', '用户'), manager: 'Manager', task: tr('Task Agent', '任务 Agent') }[role];
+          return <label key={role}><input type="color" aria-label={label} value={colors[role]} onChange={e => updateColors({ ...colors, [role]: e.target.value })}/>{label}</label>;
+        })}
+        <button type="button" className="btn-icon" title={tr('Reset colors', '恢复默认配色')} onClick={() => updateColors(capsuleDefaults)}><Icon name="refresh" size={14}/></button>
+      </div>
+    </section>
     <section className="settings-card"><div className="settings-card-heading"><span>{tr('Notifications', '通知')}</span><h2>{tr('Sound feedback', '声音反馈')}</h2><p>{tr('Short local cues for completion, attention, and failures.', '在完成、需要处理和失败时播放简短的本地提示音。')}</p></div><div className="settings-card-body">
       <SettingRow label={tr('Notification sounds', '通知音效')} desc={tr('Play sounds for main responses, agents, approvals, and errors.', '为主回复、智能体、授权和错误播放提示音。')}><Toggle checked={soundPreferences.enabled} onChange={enabled => changeSoundPreferences({ enabled })} ariaLabel={tr('Enable notification sounds', '启用通知音效')} /></SettingRow>
       <SettingRow label={tr('Sound volume', '音效音量')} desc={tr('Only affects Nori notification sounds.', '仅影响 Nori 的通知音效。')}><div className="sound-volume-control"><input aria-label={tr('Sound volume', '音效音量')} type="range" min="0" max="100" value={Math.round(soundPreferences.volume * 100)} disabled={!soundPreferences.enabled} onChange={event => changeSoundPreferences({ volume: Number(event.target.value) / 100 })}/><span>{Math.round(soundPreferences.volume * 100)}%</span><button type="button" className="sound-preview" disabled={!soundPreferences.enabled} onClick={() => playNotificationSound('complete', true)} title={tr('Preview sound', '试听音效')} aria-label={tr('Preview sound', '试听音效')}><Icon name="play" size={12}/></button></div></SettingRow>
@@ -158,21 +117,10 @@ export function SettingsPanel() {
     </div></section>
     {loadError && <div className="settings-notice"><Icon name="alert" size={17} /><div><strong>{tr('Server settings are unavailable', '服务器设置不可用')}</strong><p>{loadError}</p></div><button className="btn btn-secondary btn-compact" onClick={() => void load()}>{tr('Retry', '重试')}</button></div>}
 
-    <section className="settings-card">
-      <div className="settings-card-heading"><span>Memory</span><h2>{tr('Memory retrieval', 'Memory 检索')}</h2><p>{tr('Configure a separate embedding connection for semantic memory search.', '为语义记忆检索配置独立的 Embedding 连接。')}</p></div>
-      <div className="settings-card-body">
-        <SettingRow label={tr('Vector search', '向量检索')} desc={tr('Combine semantic matches with full-text results and links.', '将语义匹配与全文结果、链接结合。')}><Toggle checked={memoryVectorEnabled} onChange={setMemoryVectorEnabled} ariaLabel={tr('Enable vector search', '开启向量检索')} /></SettingRow>
-        <SettingRow label={tr('Current mode', '当前模式')} desc={tr('The retrieval strategies used for Memory results.', 'Memory 结果使用的检索策略。')}><span className={'memory-mode' + (memoryVectorEnabled ? ' vector' : '')}>{memoryVectorEnabled ? tr('Vector + full text + links', '向量 + 全文 + 链接') : tr('Full text + links', '全文 + 链接')}</span></SettingRow>
-        <SettingRow label={tr('API format', 'API 格式')} desc={tr('The protocol used only for embedding requests.', '仅用于 Embedding 请求的协议。')}><select aria-label={tr('Memory API format', 'Memory API 格式')} className="input settings-control settings-memory-control" value={memoryProviderType} disabled={!memoryVectorEnabled} onChange={e => { setMemoryProviderType(e.target.value as MemoryProviderType); }}>{MEMORY_API_FORMATS.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></SettingRow>
-        <SettingRow label="API Base URL" desc={tr('The independent endpoint for embedding requests.', '用于 Embedding 请求的独立端点。')}><input aria-label={tr('Memory Base URL', 'Memory Base URL')} className="input settings-control settings-url-input" value={memoryBaseUrl} disabled={!memoryVectorEnabled} onChange={e => { setMemoryBaseUrl(e.target.value); }} placeholder="https://api.example.com/v1" /></SettingRow>
-        <SettingRow label="API Key" desc={memoryHasApiKey ? tr('A key is stored. Enter a new value only to replace it.', '密钥已保存；只有输入新值时才会替换。') : tr('Stored separately from chat provider keys.', '与聊天 Provider 密钥分开保存。')}><input aria-label={tr('Memory API Key', 'Memory API Key')} type="password" className="input settings-control settings-memory-control" value={displayedMemoryApiKey} disabled={!memoryVectorEnabled} onFocus={() => { if (!memoryApiKeyTouched && memoryHasApiKey) { setMemoryApiKey(''); setMemoryApiKeyTouched(true); } }} onChange={e => { setMemoryApiKeyTouched(true); setMemoryApiKey(e.target.value); }} placeholder="sk-..." /></SettingRow>
-        <SettingRow label={tr('Embedding model', 'Embedding 模型')} desc={tr('The model used to create Memory vectors.', '用于生成 Memory 向量的模型。')}><input aria-label={tr('Embedding model', 'Embedding 模型')} className="input settings-control settings-model-input" value={memoryModel} disabled={!memoryVectorEnabled} onChange={e => { setMemoryModel(e.target.value); }} placeholder="text-embedding-3-small" /></SettingRow>
-      </div>
-    </section>
-
     <section className="settings-card"><div className="settings-card-heading"><span>{tr('Behavior', '行为')}</span><h2>{tr('Agent defaults', '智能体默认设置')}</h2></div><div className="settings-card-body">
       <SettingRow label={tr('Permission mode', '权限模式')} desc={tr('Choose how tool actions are approved.', '选择工具操作的审批方式。')}><select className="input settings-control" value={permissionMode} onChange={e => { setPermissionMode(e.target.value); }}><option value="auto">{tr('Automatic', '自动')}</option><option value="manual">{tr('Manual', '手动')}</option><option value="yolo">YOLO</option></select></SettingRow>
-      <SettingRow label={tr('Default Discuss', '默认讨论')} desc={tr('Discuss before code changes.', '编码前先讨论。')}><Toggle checked={discussMode} onChange={setDiscussMode} /></SettingRow>
+      <SettingRow label={tr('Deprecated: Team Chat and Discuss', '已弃用：Team Chat 和 Discuss')} desc={tr('Restore legacy meetings, sibling chat, and team navigation.', '恢复旧版会议、成员聊天和 Team 页面。')}><Toggle checked={legacyCollaboration} onChange={setLegacyCollaboration} ariaLabel={tr('Enable deprecated Team Chat and Discuss', '启用已弃用的 Team Chat 和 Discuss')} /></SettingRow>
+      {legacyCollaboration && <SettingRow label={tr('Deprecated: Default Discuss', '已弃用：默认讨论')} desc={tr('New sessions start in Discuss only when this is enabled.', '仅在开启时，新会话默认进入讨论模式。')}><Toggle checked={discussMode} onChange={setDiscussMode} ariaLabel={tr('Enable Discuss by default', '默认开启讨论')} /></SettingRow>}
       <SettingRow label={tr('Rewind history', '回溯轮数')} desc={tr(`Keep between 1 and ${MAX_REWIND_LIMIT} prompt checkpoints.`, `保留 1-${MAX_REWIND_LIMIT} 轮对话与代码快照。`)}><input type="number" min={1} max={MAX_REWIND_LIMIT} className="input settings-control settings-number-input" value={rewindLimit} onChange={event => { const value = saveRewindLimit(Number(event.target.value)); setRewindLimit(value); }} /></SettingRow>
       <SettingRow label={tr('Auto update', '自动更新')} desc={tr('Automatically apply available updates.', '自动应用可用更新。')}><Toggle checked={autoUpdate} onChange={setAutoUpdate} /></SettingRow>
     </div></section>
@@ -190,15 +138,6 @@ export function SettingsPanel() {
 
 function Toggle({ checked, onChange, ariaLabel }: { checked: boolean; onChange: (value: boolean) => void; ariaLabel?: string }) { return <label className="toggle"><input aria-label={ariaLabel} type="checkbox" checked={checked} onChange={e => { onChange(e.target.checked); }}/><span className="toggle-slider"/></label>; }
 function SettingRow({ label, desc, children }: { label: string; desc: string; children: React.ReactNode }) { return <div className="setting-row"><div className="setting-copy"><strong>{label}</strong><span>{desc}</span></div><div className="setting-action">{children}</div></div>; }
-
-function isHttpUrl(value: string): boolean {
-  try {
-    const url = new URL(value.trim());
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
 
 function nonNegativeInteger(value: unknown): number {
   const numeric = typeof value === 'number' ? value : Number(value);

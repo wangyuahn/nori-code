@@ -14,8 +14,6 @@ const emptyActivity: NoriWorkflowActivity = {
   shellCommandCount: 0,
   verificationCommandCount: 0,
   delegationCount: 0,
-  memorySearchCount: 0,
-  memoryWriteCount: 0,
   userPromptText: '',
 };
 
@@ -46,12 +44,20 @@ describe('Nori workflow gate', () => {
       reviewSuggestionThreshold: 3,
       reviewRequiredThreshold: 8,
       maxReviewGateContinuations: 4,
-      memorySearchRequired: true,
-      bugHuntDelegationRequired: true,
-      requireAnalysisNote: true,
-      requireDecisionNote: true,
-      requireReviewNote: true,
+      bugHuntDelegationRequired: false,
     });
+  });
+
+  it('does not require team delegation for bug hunts by default', () => {
+    const config = resolveNoriWorkflowConfig({});
+    if (config === undefined) throw new Error('Expected workflow configuration.');
+    const decision = decideNoriWorkflowGate(config, {
+      ...emptyActivity,
+      userPromptText: '帮我排查这个功能的 bug',
+    });
+
+    expect(config.bugHuntDelegationRequired).toBe(false);
+    expect(decision).toBeUndefined();
   });
 
   it('forces Team delegation for bug hunt intent before ordinary review scoring', () => {
@@ -93,29 +99,6 @@ describe('Nori workflow gate', () => {
     );
 
     expect(decision).toBeUndefined();
-  });
-
-  it('requires memory search before treating implementation work as complete', () => {
-    const decision = decideNoriWorkflowGate(
-      {
-        reviewSuggestionThreshold: 4,
-        reviewRequiredThreshold: 7,
-        maxReviewGateContinuations: 2,
-        memorySearchRequired: true,
-      },
-      {
-        ...emptyActivity,
-        filesModified: 1,
-        userPromptText: '实现这个改动',
-      },
-    );
-
-    expect(decision).toMatchObject({
-      kind: 'memory_search',
-      phase: 'plan',
-      mode: 'required',
-      requiredTool: 'nori_memory_search',
-    });
   });
 
   it('recognizes Chinese and English bug-hunt wording', () => {

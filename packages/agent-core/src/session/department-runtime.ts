@@ -14,6 +14,7 @@ export interface DepartmentMemberSnapshot {
 }
 
 export interface DepartmentMemberPatch {
+  readonly expectedAssignment?: string;
   readonly assignedTask?: string | null;
   readonly assignedAt?: string | null;
   readonly teamReport?: TeamReportRecord | null;
@@ -57,6 +58,8 @@ export interface SessionSearchHit {
 
 export interface SessionTopologyRuntime {
   searchSessions(query: string): Promise<readonly SessionSearchHit[]>;
+  listTaskSessions(parentSessionId: string): Promise<readonly TaskSessionHit[]>;
+  updateTaskSessionDescription(parentSessionId: string, sessionId: string, description: string): Promise<void>;
   mountSession(childSessionId: string, parentSessionId: string, role?: string, mandate?: string): Promise<void>;
   remountSession(childSessionId: string, parentSessionId: string, role?: string, mandate?: string): Promise<void>;
   unmountSession(sessionId: string): Promise<void>;
@@ -68,6 +71,18 @@ export interface SessionTopologyRuntime {
     readonly role: string;
     readonly mandate: string;
   }>;
+}
+
+export interface TaskSessionHit {
+  readonly sessionId: string;
+  readonly title: string;
+  readonly cwd: string;
+  readonly status: 'idle' | 'running';
+  readonly assignedTask?: string;
+  readonly taskDescription?: string;
+  readonly reportStatus?: 'unreported' | 'completed' | 'blocked' | 'needs_decision';
+  readonly reportSummary?: string;
+  readonly reportReceived?: boolean;
 }
 
 export function syntheticTeamMeta(snapshot: DepartmentMemberSnapshot): {

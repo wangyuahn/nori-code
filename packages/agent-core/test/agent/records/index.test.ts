@@ -274,6 +274,50 @@ describe('AgentRecords persistence metadata', () => {
     expect(agent.replayBuilder.buildResult()).toEqual([]);
   });
 
+  it('replays edited history with a single Goal rewind', async () => {
+    const persistence = new InMemoryAgentRecordPersistence([
+      { type: 'metadata', protocol_version: AGENT_WIRE_PROTOCOL_VERSION, created_at: 1 },
+      { type: 'goal.rewind_checkpoint', snapshot: null },
+      {
+        type: 'goal.create',
+        goalId: 'goal-from-prompt',
+        objective: 'created by target prompt',
+      },
+      {
+        type: 'turn.prompt',
+        input: [{ type: 'text', text: 'original' }],
+        origin: { kind: 'user' },
+      },
+      {
+        type: 'context.append_message',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'original' }],
+          toolCalls: [],
+          origin: { kind: 'user' },
+        },
+      },
+      {
+        type: 'context.replace_history',
+        messages: [{
+          role: 'user',
+          content: [{ type: 'text', text: 'edited' }],
+          toolCalls: [],
+          origin: { kind: 'user' },
+        }],
+      },
+    ]);
+    const { agent } = testAgent({ persistence });
+
+    await agent.records.replay();
+
+    expect(agent.context.history.map(message => message.content)).toEqual([
+      [{ type: 'text', text: 'edited' }],
+    ]);
+    expect(agent.goal.getGoal().goal).toBeNull();
+    expect(agent.replayBuilder.buildResult().filter(record => record.type === 'message')).toHaveLength(1);
+  });
+
   it('rewinds a prompt-owned Goal from sessions created before explicit checkpoints', async () => {
     const persistence = new InMemoryAgentRecordPersistence([
       { type: 'metadata', protocol_version: AGENT_WIRE_PROTOCOL_VERSION, created_at: 1 },

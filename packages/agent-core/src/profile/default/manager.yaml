@@ -1,0 +1,17 @@
+name: manager
+description: Persistent task and conversation manager
+systemPromptPath: ./manager-system.md
+tools_readonly: false
+tools:
+  - ManagerContext
+  - TaskSessionCreate
+  - TaskSessionAssign
+  - TaskSessionStatus
+  - TaskSessionDescription
+  - Read
+  - Write
+  - Edit
+  - Grep
+  - Glob
+  - AskUserQuestion
+  - TodoList

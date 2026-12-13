@@ -87,7 +87,7 @@ export function FileTree({ sessionId, projectPath, selectedPath, onSelectFile }:
       <button className="btn-icon" onClick={() => void loadRoot()} disabled={loading || !sessionId} title={tr('Refresh files', '刷新文件')}><Icon name="refresh" size={14} /></button>
     </header>
     <div className="file-tree" role="tree">
-      {!sessionId ? <div className="file-tree-state">{tr('Select a session to browse its project.', '选择会话以浏览对应项目。')}</div>
+      {!sessionId ? <div className="file-tree-state">{tr('No reference project selected', '尚未指定参考项目')}</div>
         : loading ? <div className="file-tree-state"><span className="spinner spinner-small" /> {tr('Loading files', '正在加载文件')}</div>
         : filesystem.error ? <div className="file-tree-state error">{filesystem.error}</div>
         : rootEntries.map(entry => <FileTreeNode key={entry.path} entry={entry} depth={0} selectedPath={selectedPath} onSelectFile={onSelectFile} onContextMenu={openContextMenu} readDir={filesystem.readDir} referenceLabel={tr('Reference in chat', '引用到对话')} />)}

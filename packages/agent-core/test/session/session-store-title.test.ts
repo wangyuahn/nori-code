@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'pathe';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -23,5 +23,25 @@ describe('session store titles', () => {
     }));
 
     expect((await store.get(created.id)).title).toBeUndefined();
+  });
+
+  it('aggregates usage records by their recorded local date and model', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'nori-session-usage-'));
+    tempDirs.push(homeDir);
+    const store = new SessionStore(homeDir);
+    const created = await store.create({ id: 'session_usage_test', workDir: join(homeDir, 'work') });
+    const wirePath = join(created.sessionDir, 'agents', 'main', 'wire.jsonl');
+    await mkdir(join(created.sessionDir, 'agents', 'main'), { recursive: true });
+    const usage = { inputOther: 100, output: 25, inputCacheRead: 10, inputCacheCreation: 5 };
+    await writeFile(wirePath, [
+      JSON.stringify({ type: 'usage.record', model: 'model-a', usage, time: new Date(2026, 6, 13, 11).getTime() }),
+      JSON.stringify({ type: 'usage.record', model: 'model-a', usage: { ...usage, output: 35 }, time: new Date(2026, 6, 14, 11).getTime() }),
+    ].join('\n') + '\n');
+
+    const summary = await store.get(created.id);
+    expect(summary.usageByDay).toEqual({
+      '2026-07-13': { 'model-a': usage },
+      '2026-07-14': { 'model-a': { ...usage, output: 35 } },
+    });
   });
 });

@@ -13,6 +13,14 @@ import type { FlagDefinitionInput } from './types';
  */
 export const FLAG_DEFINITIONS = [
   {
+    id: 'legacy_collaboration',
+    title: 'Deprecated Team Chat and Discuss',
+    description: 'Deprecated meeting, sibling chat, broadcast and session graph tools. Retained for recovery.',
+    env: 'NORI_CODE_EXPERIMENTAL_LEGACY_COLLABORATION',
+    default: false,
+    surface: 'both',
+  },
+  {
     id: 'micro_compaction',
     title: 'Micro compaction',
     description: 'Trim older large tool results from context while keeping recent conversation intact.',

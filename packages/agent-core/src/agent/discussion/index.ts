@@ -28,6 +28,7 @@ export class DiscussMode {
 
   /** False when this agent has no department to meet with. */
   canEnter(): boolean {
+    if (this.agent.experimentalFlags?.enabled('legacy_collaboration') === false) return false;
     return this.agent.subagentHost?.hasTeamMembers() ?? false;
   }
 

@@ -20,7 +20,6 @@ import { abortError } from '../../src/utils/abort';
 import type { AgentOptions } from '../../src/agent';
 import { ErrorCodes, KimiError } from '../../src/errors';
 import type { Logger, LogPayload } from '../../src/logging';
-import type { NoriMemoryProvider } from '../../src/tools/builtin/nori/types';
 import { recordingTelemetry, type TelemetryRecord } from '../fixtures/telemetry';
 import { createFakeKaos } from '../tools/fixtures/fake-kaos';
 import { createCommandKaos, testAgent, type TestAgentOptions } from './harness/agent';
@@ -142,7 +141,7 @@ describe('Agent turn flow', () => {
     expect(ctx.llmCalls).toHaveLength(2);
     const inputs = llmHistoryText(ctx);
     expect(inputs).toContain('<nori_workflow_gate kind="bug_hunt_delegation"');
-    expect(inputs).toContain('hand every track out with TeamAssign');
+    expect(inputs).toContain('independent tracks with TeamAssign');
   });
 
   it('after UpdateGoal complete, prefers goal outcome over nori workflow gate', async () => {
@@ -181,81 +180,6 @@ describe('Agent turn flow', () => {
     expect(summaryHistory).not.toContain('nori_workflow_gate');
     expect(summaryHistory).not.toContain('nori_review_gate');
     expect(ctx.agent.goal.getGoal().goal).toBeNull();
-  });
-
-  it('continues with a required Nori memory-search gate before implementation completion', async () => {
-    const ctx = testAgent({
-      kaos: createCommandKaos(''),
-      noriWorkflow: {
-        reviewSuggestionThreshold: 4,
-        reviewRequiredThreshold: 7,
-        maxReviewGateContinuations: 1,
-        memorySearchRequired: true,
-      },
-    });
-    ctx.configure({ tools: ['Write'] });
-    await ctx.rpc.setPermission({ mode: 'auto' });
-
-    ctx.mockNextResponse(
-      { type: 'text', text: 'I will implement directly.' },
-      writeCallWithId('call_write', 'src/memory-required.ts'),
-    );
-    ctx.mockNextResponse({ type: 'text', text: 'Implementation is complete.' });
-    ctx.mockNextResponse({ type: 'text', text: 'Memory search is not available in this harness.' });
-
-    await ctx.rpc.prompt({ input: [{ type: 'text', text: '实现这个改动' }] });
-    await ctx.untilTurnEnd();
-
-    expect(ctx.llmCalls).toHaveLength(3);
-    const inputs = llmHistoryText(ctx);
-    expect(inputs).toContain('<nori_workflow_gate kind="memory_search"');
-    expect(inputs).toContain('Call nori_memory_search now with concrete keywords');
-  });
-
-  it('injects nori_memory_search results into the next model request', async () => {
-    const memory: NoriMemoryProvider = {
-      multiRetrieve: vi.fn(async () => [
-        {
-          title: 'Coder write decision',
-          path: 'analysis/coder-write.md',
-          score: 5,
-          excerpt: 'Known memory context: coder_write_enabled is controlled by runtime settings.',
-        },
-      ]),
-      writeNote: vi.fn(),
-      removeNote: vi.fn(async () => false),
-    };
-    const ctx = testAgent();
-    Object.assign(ctx.agent, { obsidianMemory: memory });
-    ctx.configure({ tools: ['nori_memory_search'] });
-    await ctx.rpc.setPermission({ mode: 'auto' });
-
-    ctx.mockNextResponse(
-      { type: 'text', text: 'I will search memory.' },
-      noriMemorySearchCallWithId('call_memory', ['coder_write_enabled']),
-    );
-    ctx.mockNextResponse({ type: 'text', text: 'I found the prior decision.' });
-
-    await ctx.rpc.prompt({ input: [{ type: 'text', text: 'Check coder write memory' }] });
-    await ctx.untilTurnEnd();
-
-    expect(ctx.llmCalls).toHaveLength(2);
-    const secondHistory = ctx.llmCalls[1]?.history ?? [];
-    const toolResult = secondHistory.find(
-      (message) => message.role === 'tool' && message.toolCallId === 'call_memory',
-    );
-    expect(toolResult).toMatchObject({
-      role: 'tool',
-      toolCallId: 'call_memory',
-    });
-    expect(toolResult?.content).toEqual([
-      expect.objectContaining({
-        type: 'text',
-        text: expect.stringContaining(
-          'Known memory context: coder_write_enabled is controlled by runtime settings.',
-        ),
-      }),
-    ]);
   });
 
   it('tracks turn_started and turn_interrupted telemetry', async () => {
@@ -1942,15 +1866,6 @@ function writeCallWithId(id: string, path: string): ToolCall {
     id,
     name: 'Write',
     arguments: JSON.stringify({ path, content: 'export const value = 1;\n' }),
-  };
-}
-
-function noriMemorySearchCallWithId(id: string, keywords: string[]): ToolCall {
-  return {
-    type: 'function',
-    id,
-    name: 'nori_memory_search',
-    arguments: JSON.stringify({ keywords, top_k: 5 }),
   };
 }
 

@@ -38,6 +38,25 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+describe('manager conversation', () => {
+  it('accepts objectives without task controls or a previously persisted Loop mode', async () => {
+    const manager = { ...session('text-model'), id: 'nori-manager' };
+    localStorage.setItem('nori-composer-loop-mode:nori-manager:main', 'true');
+    const { container, props } = await renderChat({
+      session: manager, manager: true, models: [model('text-model', ['tool_use'])], messages: [],
+    });
+    expect(container.querySelector('.manager-welcome')).not.toBeNull();
+    expect(container.querySelector('.initial-usage, .starter-grid, .loop-mode-toggle, [aria-label="Session settings"]')).toBeNull();
+    const input = container.querySelector<HTMLTextAreaElement>('textarea.chat-input')!;
+    await enterText(input, '/goal check login');
+    await act(async () => container.querySelector<HTMLButtonElement>('.chat-send-btn')!.click());
+    expect(props.onRunSlashCommand).not.toHaveBeenCalled();
+    await enterText(input, 'Follow up on login');
+    await act(async () => container.querySelector<HTMLButtonElement>('.chat-send-btn')!.click());
+    expect(props.onSendMessage).toHaveBeenCalledWith('Follow up on login', [], 'queue', expect.objectContaining({ loopMode: undefined }));
+  });
+});
+
 describe('chat image attachments', () => {
   it('renders images stored in chat history', async () => {
     const { container } = await renderChat({
@@ -946,6 +965,29 @@ describe('tool permission controls', () => {
 });
 
 describe('chat rewind', () => {
+  it('does not offer editing for system-injected user messages', async () => {
+    const { container } = await renderChat({
+      messages: [
+        { id: 'injected-1', role: 'user', text: 'injected reminder', originKind: 'injection' },
+      ],
+      onEditMessage: vi.fn(),
+      sessionStatus: {
+        status: 'idle',
+        model: 'multimodal-model',
+        thinking_level: 'off',
+        permission: 'manual',
+        discuss_mode: false,
+        main_write_enabled: true,
+        goal: null,
+        context_tokens: 0,
+        max_context_tokens: 128_000,
+        context_usage: 0,
+      },
+    });
+
+    expect(container.querySelectorAll('.message-rewind-btn[aria-label="Edit latest message"]')).toHaveLength(0);
+  });
+
   it('restores the existing editable composer with the caret at the end after rewind succeeds', async () => {
     const onRewind = vi.fn(async () => 'prompt restored from history');
     const { container } = await renderChat({ onRewind });

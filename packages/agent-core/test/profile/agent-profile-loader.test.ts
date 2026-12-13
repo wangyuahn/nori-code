@@ -142,8 +142,10 @@ describe('default agent profiles', () => {
   it('ships exactly the three bundled profiles with their tool sets', () => {
     expect(Object.keys(DEFAULT_AGENT_PROFILES).sort()).toEqual([
       'agent',
+      'manager',
       'nori-agent',
       'nori-coder',
+      'task',
     ]);
 
     expect(DEFAULT_AGENT_PROFILES['agent']?.tools).toEqual(

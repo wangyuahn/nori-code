@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "Nori Work web interface for chat, code, dashboard, vault, and agent coordination.",
+  "description": "Nori Work web interface for chat, code, project tools and task management.",
   "type": "module",
   "scripts": {
     "dev": "vite",

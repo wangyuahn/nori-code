@@ -13,11 +13,11 @@ import { AGENT_WIRE_PROTOCOL_VERSION } from '../../src/agent/records';
 import type { ResolvedAgentProfile } from '../../src/profile';
 import type { SDKSessionRPC } from '../../src/rpc';
 import { Session, type SessionOptions } from '../../src/session';
+import { FlagResolver } from '../../src/flags/resolver';
 import { ProviderManager } from '../../src/session/provider-manager';
 import {
   SessionSubagentHost,
 } from '../../src/session/subagent-host';
-import type { NoriMemoryProvider } from '../../src/tools/builtin/nori/types';
 import { abortError, userCancellationReason } from '../../src/utils/abort';
 import { testAgent, type AgentTestContext } from '../agent/harness/agent';
 import { createScriptedGenerate } from '../agent/harness/scripted-generate';
@@ -26,6 +26,7 @@ import { executeTool } from '../tools/fixtures/execute-tool';
 
 const signal = new AbortController().signal;
 const tempDirs: string[] = [];
+const legacyCollaborationFlags = () => new FlagResolver({}, undefined, { legacy_collaboration: true });
 type GenerateFn = NonNullable<AgentOptions['generate']>;
 
 /**
@@ -190,6 +191,7 @@ describe('SessionSubagentHost', () => {
     const member = testAgent({
       type: 'sub',
       subagentHost: memberHost,
+      experimentalFlags: legacyCollaborationFlags(),
       runtime: {
         webSearcher: {
           search: vi.fn(async () => [{
@@ -1004,6 +1006,7 @@ describe('SessionSubagentHost', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent({ type: 'main' }, { profile: contextProfile() });
@@ -1724,6 +1727,7 @@ describe('Session.createAgent', () => {
       kaos,
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
 
@@ -1863,13 +1867,12 @@ describe('Session.createAgent', () => {
       'UpdateGoal',
       'mcp__*',
       'TeamCreate',
+      'TeamDismiss',
       'TeamUpdate',
-      'TeamDecide',
+      'TeamAssign',
+      'TeamDM',
       'TeamStatus',
       'SessionSearch',
-      'SessionMount',
-      'SessionUnmount',
-      'SessionGraph',
     ]));
   });
 
@@ -1882,6 +1885,7 @@ describe('Session.createAgent', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent(
@@ -1901,9 +1905,6 @@ describe('Session.createAgent', () => {
             'CronCreate',
             'CronList',
             'CronDelete',
-            'nori_memory_search',
-            'nori_memory_write',
-            'nori_memory_remove',
             'mcp__*',
           ],
         },
@@ -1973,9 +1974,6 @@ describe('Session.createAgent', () => {
       'CronCreate',
       'CronList',
       'CronDelete',
-      'nori_memory_search',
-      'nori_memory_write',
-      'nori_memory_remove',
       'mcp__*',
       'TeamDM',
       'TeamSpeak',
@@ -2066,6 +2064,7 @@ describe('Session.createAgent', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent({ type: 'main' }, { profile: contextProfile() });
@@ -2143,6 +2142,7 @@ describe('Session.createAgent', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent({ type: 'main' }, { profile: contextProfile() });
@@ -2203,6 +2203,7 @@ describe('Session.createAgent', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent({ type: 'main' }, { profile: contextProfile() });
@@ -2299,6 +2300,7 @@ describe('Session.createAgent', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent({ type: 'main' }, { profile: contextProfile() });
@@ -2539,6 +2541,7 @@ describe('Session.createAgent', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent({ type: 'main' }, { profile: contextProfile() });
@@ -2648,6 +2651,8 @@ describe('Session.createAgent', () => {
       id: 'parent',
       topologyRuntime: {
         searchSessions,
+        listTaskSessions: vi.fn(async () => []),
+        updateTaskSessionDescription: vi.fn(async () => undefined),
         mountSession: remountSession,
         remountSession,
         unmountSession,
@@ -2962,6 +2967,7 @@ describe('Session.createAgent', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent({ type: 'main' }, { profile: contextProfile() });
@@ -2998,6 +3004,7 @@ describe('Session.createAgent', () => {
       }),
       homedir: '/tmp/kimi-session',
       rpc: createSessionRpc(),
+      experimentalFlags: legacyCollaborationFlags(),
       initializeMainAgent: false,
     });
     const main = await session.createAgent({ type: 'main' }, { profile: contextProfile() });

@@ -13,6 +13,54 @@ import { recordingTelemetry, type TelemetryRecord } from '../fixtures/telemetry'
 import { testAgent } from './harness/agent';
 
 describe('Agent context', () => {
+  it('edits the latest user message by replacing durable context and replay history', async () => {
+    const ctx = testAgent();
+    ctx.configure();
+    ctx.agent.context.appendUserMessage([{ type: 'text', text: 'first' }]);
+    ctx.agent.context.appendUserMessage([{ type: 'text', text: 'latest' }]);
+
+    const expectedHistory = [...ctx.agent.context.history];
+    ctx.agent.context.editLastUserMessage('corrected', expectedHistory);
+
+    expect(ctx.agent.context.history.map(message => message.content)).toEqual([
+      [{ type: 'text', text: 'first' }],
+      [{ type: 'text', text: 'corrected' }],
+    ]);
+    expect(ctx.agent.replayBuilder.buildResult().filter(record => record.type === 'message').map(record => record.message.content)).toEqual([
+      [{ type: 'text', text: 'first' }],
+      [{ type: 'text', text: 'corrected' }],
+    ]);
+  });
+
+  it('keeps replaced replay messages in their original position relative to status records', () => {
+    const ctx = testAgent();
+    ctx.configure();
+    ctx.agent.replayBuilder.captureLiveRecords = true;
+    ctx.agent.context.appendUserMessage([{ type: 'text', text: 'original' }]);
+    ctx.agent.context.appendTranscriptMessage({
+      role: 'user',
+      content: [{ type: 'text', text: 'transcript reminder' }],
+      toolCalls: [],
+      origin: { kind: 'injection', variant: 'host' },
+    });
+    ctx.agent.replayBuilder.push({ type: 'permission_updated', mode: 'auto' });
+    ctx.agent.context.editLastUserMessage('corrected', [...ctx.agent.context.history]);
+
+    expect(ctx.agent.replayBuilder.buildResult().map(record => record.type)).toEqual([
+      'message',
+      'message',
+      'permission_updated',
+    ]);
+    expect(ctx.agent.replayBuilder.buildResult()[0]).toMatchObject({
+      type: 'message',
+      message: { content: [{ type: 'text', text: 'corrected' }] },
+    });
+    expect(ctx.agent.replayBuilder.buildResult()[1]).toMatchObject({
+      type: 'message',
+      message: { content: [{ type: 'text', text: 'transcript reminder' }] },
+    });
+  });
+
   it('projects speaker envelopes without changing cacheable transcript history', () => {
     const ctx = testAgent();
     ctx.configure();

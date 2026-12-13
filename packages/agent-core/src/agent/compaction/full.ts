@@ -383,7 +383,8 @@ export class FullCompaction {
   ): Promise<CompactionResult | undefined> {
     const startedAt = Date.now();
     const originalHistory = [...this.agent.context.history];
-    const tokensBefore = estimateTokensForMessages(originalHistory);
+    const snapshot = this.agent.context.managerContext?.project(originalHistory) ?? originalHistory;
+    const tokensBefore = estimateTokensForMessages(snapshot);
     let retryCount = 0;
     try {
       await this.triggerPreCompactHook(data, tokensBefore, signal);
@@ -417,7 +418,7 @@ export class FullCompaction {
       // Compact the whole history, trimming old messages only when the
       // summarizer request itself cannot fit. Any trimmed messages are not
       // covered by the produced summary; `droppedCount` reports that blind spot.
-      let historyForModel = originalHistory;
+      let historyForModel = snapshot === originalHistory ? originalHistory : [...snapshot];
       let droppedCount = 0;
       let overflowShrinkCount = 0;
       let emptyOrTruncatedShrinkCount = 0;

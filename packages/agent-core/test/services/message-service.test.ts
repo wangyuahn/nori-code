@@ -43,6 +43,7 @@ const SESSION_CREATED_AT = 1_700_000_000_000;
 function makeFakeBridge(
   sessions: SessionSummary[],
   history: ContextMessage[],
+  options: { runtimePhase?: 'idle' | 'running'; editLastUserMessage?: CoreRPC['editLastUserMessage'] } = {},
 ): ICoreProcessService {
   const rpc: Partial<CoreRPC> = {
     listSessions: vi.fn().mockImplementation(async () => sessions),
@@ -50,6 +51,8 @@ function makeFakeBridge(
     getContext: vi.fn().mockImplementation(async (): Promise<AgentContextData> => {
       return { history, tokenCount: 0 };
     }),
+    getRuntimeState: vi.fn().mockResolvedValue({ phase: options.runtimePhase ?? 'idle' }),
+    editLastUserMessage: options.editLastUserMessage ?? vi.fn().mockResolvedValue(undefined),
   };
   return {
     rpc: rpc as CoreRPC,
@@ -451,6 +454,70 @@ describe('MessageService', () => {
     expect(page.items).toHaveLength(1);
     expect(page.items[0]?.content).toEqual([{ type: 'text', text: 'child-only' }]);
     expect(getContextMock).toHaveBeenCalledWith({ sessionId: SESSION_ID, agentId: 'agent-1' });
+  });
+
+  it('edits only the latest real user message and passes the current history as a guard', async () => {
+    const history: ContextMessage[] = [
+      mkUserMessage('earlier'),
+      mkAssistantMessage('response'),
+      mkUserMessage('latest'),
+    ];
+    const edit = vi.fn().mockResolvedValue(undefined);
+    bridge = makeFakeBridge([mkSummary()], history, { editLastUserMessage: edit });
+    impl.dispose();
+    impl = new MessageService(bridge);
+
+    const edited = await impl.editLastUserMessage(SESSION_ID, deriveMessageId(SESSION_ID, 2), 'revised');
+
+    expect(edit).toHaveBeenCalledWith({
+      sessionId: SESSION_ID,
+      agentId: 'main',
+      text: 'revised',
+      expectedHistory: history,
+    });
+    expect(edited).toHaveLength(3);
+  });
+
+  it('rejects editing an earlier user message', async () => {
+    await expect(impl.editLastUserMessage(SESSION_ID, deriveMessageId(SESSION_ID, 0), 'revised'))
+      .rejects.toMatchObject({ message: 'Only the latest user message can be edited.' });
+  });
+
+  it('rejects editing an internal TeamDM message even when its id is hidden from list', async () => {
+    const history = [mkUserMessage('latest'), mkTeamDirectMessage('private')];
+    bridge = makeFakeBridge([mkSummary()], history);
+    impl.dispose();
+    impl = new MessageService(bridge);
+
+    await expect(impl.editLastUserMessage(SESSION_ID, deriveMessageId(SESSION_ID, 1), 'revised'))
+      .rejects.toBeInstanceOf(MessageNotFoundError);
+  });
+
+  it('rejects editing a compacted history', async () => {
+    const history: ContextMessage[] = [
+      mkUserMessage('latest'),
+      {
+        role: 'user',
+        content: [{ type: 'text', text: 'summary' }],
+        toolCalls: [],
+        origin: { kind: 'compaction_summary' },
+      } as ContextMessage,
+    ];
+    bridge = makeFakeBridge([mkSummary()], history);
+    impl.dispose();
+    impl = new MessageService(bridge);
+
+    await expect(impl.editLastUserMessage(SESSION_ID, deriveMessageId(SESSION_ID, 0), 'revised'))
+      .rejects.toMatchObject({ message: 'Messages cannot be edited after conversation compaction.' });
+  });
+
+  it('rejects editing while the target conversation is running', async () => {
+    bridge = makeFakeBridge([mkSummary()], [mkUserMessage('latest')], { runtimePhase: 'running' });
+    impl.dispose();
+    impl = new MessageService(bridge);
+
+    await expect(impl.editLastUserMessage(SESSION_ID, deriveMessageId(SESSION_ID, 0), 'revised'))
+      .rejects.toMatchObject({ message: 'Wait for the task conversation to become idle before editing a message.' });
   });
 
   it('maps resumeSession failure to SessionNotFoundError (wire-compat 40401)', async () => {

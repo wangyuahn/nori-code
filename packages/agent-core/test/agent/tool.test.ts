@@ -216,6 +216,28 @@ describe('Agent tools', () => {
     expect(ctx.agent.tools.loopTools.map(tool => tool.name)).not.toContain('ContextInjection');
   });
 
+  it('limits the permanent manager to task orchestration tools', () => {
+    const ctx = testAgent({ managerAgent: true });
+    ctx.configure({ tools: [
+      'TaskSessionCreate', 'TaskSessionAssign', 'TaskSessionStatus', 'TaskSessionDescription', 'TeamDM',
+      'SessionSearch', 'AskUserQuestion', 'TodoList', 'Read', 'Write', 'Edit', 'Bash',
+      'TeamDecide', 'TeamSpeak', 'TeamChat', 'TeamBroadcast', 'SessionGraph',
+    ] });
+
+    expect(ctx.agent.tools.activeToolNames()).toEqual([
+      'TaskSessionCreate', 'TaskSessionAssign', 'TaskSessionStatus', 'TaskSessionDescription',
+      'AskUserQuestion', 'TodoList', 'Read', 'Write', 'Edit',
+    ]);
+  });
+
+  it('keeps implementation tools on task agents and removes manager-only tools', () => {
+    const ctx = testAgent();
+    ctx.configure({ tools: ['Read', 'Write', 'Edit', 'Bash', 'TaskSessionCreate', 'TaskSessionAssign'] });
+
+    expect(ctx.agent.tools.activeToolNames()).toEqual(expect.arrayContaining(['Read', 'Write', 'Edit', 'Bash']));
+    expect(ctx.agent.tools.activeToolNames()).not.toEqual(expect.arrayContaining(['TaskSessionCreate', 'TaskSessionAssign']));
+  });
+
   it('routes registered user tools through tool.call request/response', async () => {
     const lookupCall: ToolCall = {
       type: 'function',

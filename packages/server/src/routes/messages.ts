@@ -28,11 +28,13 @@
 import {
   ErrorCode,
   getMessageResponseSchema,
+  editMessageRequestSchema,
+  editMessageResponseSchema,
   listMessagesResponseSchema,
   messageRoleSchema,
   sessionAgentSystemPromptResponseSchema,
 } from '@nori-code/protocol';
-import { ISessionService, IMessageService, MessageNotFoundError, SessionNotFoundError, type IInstantiationService } from '@nori-code/agent-core';
+import { ErrorCodes, ISessionService, IMessageService, KimiError, MessageNotFoundError, SessionNotFoundError, type IInstantiationService } from '@nori-code/agent-core';
 import { z } from 'zod';
 
 
@@ -44,6 +46,14 @@ import { defineRoute } from '../middleware/defineRoute';
  * concrete FastifyRequest generic parameters.
  */
 interface MessageRouteHost {
+  patch(
+    path: string,
+    options: { preHandler: unknown[]; schema?: Record<string, unknown> },
+    handler: (
+      req: { id: string; body: unknown; params: unknown },
+      reply: { send(payload: unknown): unknown },
+    ) => Promise<void> | void,
+  ): unknown;
   get(
     path: string,
     options: { preHandler: unknown[]; schema?: Record<string, unknown> } | undefined,
@@ -209,6 +219,38 @@ export function registerMessagesRoutes(
     },
   );
   app.get(getRoute.path, getRoute.options, getRoute.handler as Parameters<MessageRouteHost['get']>[2]);
+
+  const editRoute = defineRoute(
+    {
+      method: 'PATCH',
+      path: '/sessions/{session_id}/messages/{message_id}',
+      params: messageIdParamSchema,
+      body: editMessageRequestSchema,
+      success: { data: editMessageResponseSchema },
+      errors: {
+        [ErrorCode.VALIDATION_FAILED]: {},
+        [ErrorCode.SESSION_NOT_FOUND]: {},
+        [ErrorCode.MESSAGE_NOT_FOUND]: {},
+      },
+      description: 'Edit the latest user message in an idle conversation',
+      tags: ['messages'],
+    },
+    async (req, reply) => {
+      try {
+        const { session_id, message_id } = req.params;
+        const body = req.body;
+        const messages = await ix.invokeFunction((a) => {
+          const service = a.get(IMessageService);
+          if (service.editLastUserMessage === undefined) throw new Error('Message editing is unavailable.');
+          return service.editLastUserMessage(session_id, message_id, body.text, body.agent_id);
+        });
+        reply.send(okEnvelope({ messages }, req.id));
+      } catch (err) {
+        sendMappedError(reply, req.id, err);
+      }
+    },
+  );
+  app.patch(editRoute.path, editRoute.options, editRoute.handler as Parameters<MessageRouteHost['patch']>[2]);
 }
 
 /**
@@ -228,6 +270,10 @@ function sendMappedError(
   }
   if (err instanceof SessionNotFoundError) {
     reply.send(errEnvelope(ErrorCode.SESSION_NOT_FOUND, err.message, requestId));
+    return;
+  }
+  if (err instanceof KimiError && err.code === ErrorCodes.REQUEST_INVALID) {
+    reply.send(errEnvelope(ErrorCode.VALIDATION_FAILED, err.message, requestId));
     return;
   }
   throw err;

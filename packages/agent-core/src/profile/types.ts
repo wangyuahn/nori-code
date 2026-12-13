@@ -40,7 +40,6 @@ export interface SystemPromptContext {
 
   // NORI: 新增字段
   readonly noriPhase?: string;            // 当前 phase: 'plan' | 'implement' | 'review'
-  readonly noriVaultPath?: string;        // Obsidian vault 路径
   readonly noriToolHints?: string;        // 预渲染的 <tool_hints> XML 块
 }
 

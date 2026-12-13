@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
 import { ErrorCodes, KimiError } from '#/errors';
@@ -33,6 +34,7 @@ import {
 import type { Logger } from '../logging/types';
 import { resolveSessionMcpConfig, mergeCallerMcpServers, type SessionMcpConfig } from '../mcp';
 import { Session, type SessionMeta, type SessionSkillConfig, type TeamReportRecord } from '../session';
+import { assertMutableTaskSession, MANAGER_SESSION_ID } from '../session/manager';
 import {
   remapShadowTeamAgents,
   type DepartmentMemberPatch,
@@ -130,6 +132,8 @@ import type {
   SteerPayload,
   StopBackgroundPayload,
   UndoHistoryPayload,
+  ReplaceHistoryPayload,
+  EditLastUserMessagePayload,
   UnregisterToolPayload,
   UpdateSessionMetadataPayload,
 } from './core-api';
@@ -158,6 +162,7 @@ import {
   DEPARTMENT_ASSIGNED_TASK_KEY,
   DEPARTMENT_LAST_TURN_SKIP_KEY,
   DEPARTMENT_TEAM_REPORT_KEY,
+  TASK_SESSION_DESCRIPTION_KEY,
   MOUNT_MANDATE_KEY,
   MOUNT_NAME_KEY,
   MOUNT_ROLE_KEY,
@@ -278,6 +283,31 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
     return this.createSessionWithOverrides(input, {});
   }
 
+  async ensureManagerSession(): Promise<SessionSummary> {
+    return this.withSessionLifecycle(MANAGER_SESSION_ID, async () => {
+      const existing = await this.sessionStore.list({ sessionId: MANAGER_SESSION_ID, includeArchive: true });
+      if (existing[0] === undefined) {
+        await this.createSession({
+          id: MANAGER_SESSION_ID,
+          workDir: process.cwd(),
+          metadata: { cwd: process.cwd(), session_role: 'manager' },
+        });
+      } else {
+        if (existing[0].archived) await this.sessionStore.unarchive(MANAGER_SESSION_ID);
+        if (!this.sessions.has(MANAGER_SESSION_ID)) {
+          await this.resumeSessionWithOverridesUnlocked({ sessionId: MANAGER_SESSION_ID }, {});
+        }
+      }
+      const manager = this.requireSession(MANAGER_SESSION_ID);
+      if (manager.metadata.title !== 'Nori' || !manager.metadata.isCustomTitle) {
+        await new SessionAPIImpl(manager).renameSession({ title: 'Nori' });
+      } else if (existing[0] && !existing[0].archived) {
+        return existing[0];
+      }
+      return this.sessionStore.get(MANAGER_SESSION_ID);
+    });
+  }
+
   async createSessionWithOverrides(
     input: CreateSessionPayload,
     overrides: { kaos?: Kaos; persistenceKaos?: Kaos },
@@ -392,7 +422,7 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
       // through TeamDecide once TeamCreate has hired someone. `canEnter()` is
       // false for every fresh main agent, so this is a no-op in practice and a
       // guard if session creation ever restores a team.
-      if ((options.discussMode ?? config.defaultDiscussMode ?? true) && mainAgent.discussMode.canEnter()) {
+      if ((options.discussMode ?? config.defaultDiscussMode ?? false) && mainAgent.discussMode.canEnter()) {
         await mainAgent.discussMode.enter();
       }
       await session.writeMetadata();
@@ -429,6 +459,7 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
   }
 
   async archiveSession({ sessionId }: ArchiveSessionPayload): Promise<void> {
+    assertMutableTaskSession(sessionId);
     await this.withSessionLifecycle(sessionId, async () => {
       await this.closeSessionUnlocked(sessionId);
       await this.sessionStore.archive(sessionId);
@@ -436,6 +467,7 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
   }
 
   async deleteSession({ sessionId }: DeleteSessionPayload): Promise<void> {
+    assertMutableTaskSession(sessionId);
     return withMountTreeMutation(async () => {
       await this.withSessionLifecycle(sessionId, async () => {
         const summary = await this.sessionStore.get(sessionId);
@@ -599,6 +631,7 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
   }
 
   async forkSession(input: ForkSessionPayload): Promise<ResumeSessionResult> {
+    assertMutableTaskSession(input.sessionId);
     const source = await this.sessionStore.get(input.sessionId);
     const active = this.sessions.get(source.id);
     if (active?.hasActiveTurn === true) {
@@ -641,18 +674,31 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
   }
 
   async mountSession(input: MountSessionPayload): Promise<SessionSummary> {
+    await this.assertCanMountUnder(input.parentSessionId);
     return withMountTreeMutation(() =>
       this.withSessionLifecycle(input.sessionId, () => this.applySessionMount(input, 'mount')),
     );
   }
 
   async remountSession(input: MountSessionPayload): Promise<SessionSummary> {
+    await this.assertCanMountUnder(input.parentSessionId);
     return withMountTreeMutation(() =>
       this.withSessionLifecycle(input.sessionId, () => this.applySessionMount(input, 'remount')),
     );
   }
 
+  private async assertCanMountUnder(parentSessionId: string): Promise<void> {
+    const parent = await this.sessionStore.get(parentSessionId);
+    if (parent.metadata?.['session_role'] === 'task_member') {
+      throw new KimiError(
+        ErrorCodes.SESSION_STATE_INVALID,
+        'Lightweight Team members cannot own nested task conversations.',
+      );
+    }
+  }
+
   async unmountSession(input: UnmountSessionPayload): Promise<SessionSummary> {
+    assertMutableTaskSession(input.sessionId);
     return withMountTreeMutation(() => this.withSessionLifecycle(input.sessionId, async () => {
       const summary = await this.sessionStore.get(input.sessionId);
       const oldParentId =
@@ -688,6 +734,7 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
   }
 
   async renameSession({ sessionId, ...payload }: RenameSessionRequest): Promise<void> {
+    assertMutableTaskSession(sessionId);
     const session = this.sessions.get(sessionId);
     if (session !== undefined) {
       await new SessionAPIImpl(session).renameSession(payload);
@@ -814,6 +861,14 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
 
   undoHistory({ sessionId, ...payload }: SessionAgentPayload<UndoHistoryPayload>) {
     return this.sessionApi(sessionId).undoHistory(payload);
+  }
+
+  replaceHistory({ sessionId, ...payload }: SessionAgentPayload<ReplaceHistoryPayload>) {
+    return this.sessionApi(sessionId).replaceHistory(payload);
+  }
+
+  editLastUserMessage({ sessionId, ...payload }: SessionAgentPayload<EditLastUserMessagePayload>) {
+    return this.sessionApi(sessionId).editLastUserMessage(payload);
   }
 
   captureRewindCheckpoint({ sessionId, ...payload }: SessionAgentPayload<EmptyPayload>) {
@@ -1420,7 +1475,10 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
         readonly title: string;
         readonly role: string;
         readonly mandate: string;
+        readonly sessionRole?: 'task' | 'task_member';
+        readonly taskDescription?: string;
         readonly teamLeaderAgentId?: string;
+        readonly workDir?: string;
       }) => this.createMountedChildSession(input),
       onDepartmentPermissionMode: (mode: PermissionMode) => this.propagateDepartmentPermission(sessionId, mode),
       updateSessionIdentity: (input: {
@@ -1489,10 +1547,8 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
         await this.resumeSessionWithOverridesUnlocked({ sessionId }, {});
         const active = this.sessions.get(sessionId);
         const summary = await this.sessionStore.get(sessionId);
-        const nextCustom: Record<string, unknown> = {
-          ...summary.metadata,
-          ...active?.metadata.custom,
-        };
+        const nextCustom: Record<string, unknown> = { ...(active?.metadata.custom ?? summary.metadata) };
+        if (patch.expectedAssignment !== undefined && nextCustom[DEPARTMENT_ASSIGNED_AT_KEY] !== patch.expectedAssignment) return;
         if (patch.assignedTask === null) delete nextCustom[DEPARTMENT_ASSIGNED_TASK_KEY];
         else if (patch.assignedTask !== undefined) nextCustom[DEPARTMENT_ASSIGNED_TASK_KEY] = patch.assignedTask;
         if (patch.assignedAt === null) delete nextCustom[DEPARTMENT_ASSIGNED_AT_KEY];
@@ -1624,6 +1680,52 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
             };
           });
       },
+      listTaskSessions: async (parentSessionId: string) => {
+        const all = await this.sessionStore.list();
+        return all
+          .filter((summary) => {
+            // A task may be writing its report to state.json while the manager reviews it.
+            const metadata = this.sessions.get(summary.id)?.metadata.custom ?? summary.metadata;
+            return readParentSessionId(metadata) === parentSessionId
+              && metadata?.['session_role'] === 'task'
+              && metadata?.['task_parent_session_id'] === parentSessionId;
+          })
+          .map((summary) => {
+            const active = this.sessions.get(summary.id);
+            const custom = active?.metadata.custom ?? summary.metadata ?? {};
+            const report = readDepartmentTeamReport(custom[DEPARTMENT_TEAM_REPORT_KEY]);
+            return {
+              sessionId: summary.id,
+              title: summary.title ?? summary.id,
+              cwd: summary.workDir,
+              status: active?.getReadyAgent('main')?.turn.hasActiveTurn === true ? 'running' as const : 'idle' as const,
+              assignedTask: typeof custom[DEPARTMENT_ASSIGNED_TASK_KEY] === 'string'
+                ? custom[DEPARTMENT_ASSIGNED_TASK_KEY] as string
+                : undefined,
+              taskDescription: typeof custom[TASK_SESSION_DESCRIPTION_KEY] === 'string'
+                ? custom[TASK_SESSION_DESCRIPTION_KEY] as string
+                : undefined,
+              reportStatus: report?.status ?? 'unreported' as const,
+              reportSummary: report?.summary,
+              reportReceived: report?.receivedAt !== undefined,
+            };
+          });
+      },
+      updateTaskSessionDescription: (parentSessionId, sessionId, description) => this.withSessionLifecycle(sessionId, async () => {
+        const summary = await this.sessionStore.get(sessionId);
+        const metadata = this.sessions.get(sessionId)?.metadata.custom ?? summary.metadata;
+        if (
+          summary.archived || metadata?.['session_role'] !== 'task'
+          || metadata['task_parent_session_id'] !== parentSessionId
+          || readParentSessionId(metadata) !== parentSessionId
+        ) {
+          throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, `Session "${sessionId}" is not a task conversation owned by the manager.`);
+        }
+        if (!this.sessions.has(sessionId)) {
+          await this.resumeSessionWithOverridesUnlocked({ sessionId }, {});
+        }
+        await this.requireSession(sessionId).updateTaskDescription(description);
+      }),
       mountSession: async (childSessionId: string, parentSessionId: string, role?: string, mandate?: string) => {
         await this.mountSession({ sessionId: childSessionId, parentSessionId, role, mandate });
       },
@@ -1687,6 +1789,7 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
     input: MountSessionPayload,
     reason: 'mount' | 'remount',
   ): Promise<SessionSummary> {
+    assertMutableTaskSession(input.sessionId);
     if (input.sessionId === input.parentSessionId) {
       throw new SessionMountCycleError(input.sessionId, input.parentSessionId);
     }
@@ -2074,14 +2177,32 @@ export class KimiCore implements PromisableMethods<CoreAPI> {
     readonly title: string;
     readonly role: string;
     readonly mandate: string;
+    readonly sessionRole?: 'task' | 'task_member';
+    readonly taskDescription?: string;
     readonly teamLeaderAgentId?: string;
+    readonly workDir?: string;
   }): Promise<{ readonly sessionId: string; readonly agentId: string }> {
     const parentSummary = await this.sessionStore.get(input.parentSessionId);
-    const cwd = parentSummary.workDir;
+    if (parentSummary.metadata?.['session_role'] === 'task_member') {
+      throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, 'Lightweight Team members cannot create nested task conversations.');
+    }
+    if (input.parentSessionId === MANAGER_SESSION_ID && input.workDir === undefined) {
+      throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, 'Task sessions created by the manager require an explicit project directory.');
+    }
+    const cwd = normalizeWorkDir(input.workDir ?? parentSummary.workDir);
+    const cwdStat = await stat(cwd).catch(() => undefined);
+    if (cwdStat === undefined || !cwdStat.isDirectory()) {
+      throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, `Task project directory does not exist: ${cwd}`);
+    }
     const inherited = this.sessions.get(input.parentSessionId)?.currentPermissionMode();
     const child = await this.createSession({
       workDir: cwd,
-      metadata: { cwd },
+      metadata: {
+        cwd,
+        ...(input.sessionRole === undefined ? {} : { session_role: input.sessionRole }),
+        task_parent_session_id: input.parentSessionId,
+        ...(input.taskDescription === undefined ? {} : { [TASK_SESSION_DESCRIPTION_KEY]: input.taskDescription }),
+      },
       permission: inherited,
     });
     try {

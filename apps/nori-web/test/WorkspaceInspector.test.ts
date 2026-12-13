@@ -1066,6 +1066,54 @@ describe('tools that open themselves', () => {
     overviewFirst: true,
   };
 
+  it('uses a single inspector for activity, the project tree and file preview', async () => {
+    const container = document.createElement('div');
+    const actions = document.createElement('div');
+    const root = createRoot(container);
+    const list = vi.spyOn(api.sessions.fs, 'list').mockResolvedValue({
+      items: [{ name: 'index.ts', path: 'index.ts', kind: 'file', modified_at: '' }], truncated: false,
+    });
+    vi.spyOn(api.sessions.fs, 'gitStatus').mockResolvedValue({
+      branch: 'main', ahead: 0, behind: 0, entries: {}, additions: 0, deletions: 0,
+    });
+    const select = vi.fn();
+    const render = async (projectPath?: string) => {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(WorkspaceInspector, {
+        ...baseProps, sessionId: projectPath ? 'nori-manager' : null, projectPath, path: '',
+        inspectorActions: actions, activityTool: createElement('div', null, 'Task list'),
+        onSelectFilePath: select, refreshGitStatus: vi.fn(async () => null),
+      }))));
+    };
+    try {
+      await render();
+      const [files, activity] = actions.querySelectorAll('button');
+      await act(async () => activity!.click());
+      expect(container.querySelector('.inspector-tool-page.active')?.textContent).toBe('Task list');
+      await act(async () => files!.click());
+      expect(container.querySelector('.inspector-tool-page.active [role=tree]')).not.toBeNull();
+      expect(list).not.toHaveBeenCalled();
+      await render('/project');
+      expect(list).toHaveBeenCalledWith('nori-manager', '.');
+      await act(async () => container.querySelector<HTMLButtonElement>('[role=tree] button')!.click());
+      expect(select).toHaveBeenCalledWith('index.ts');
+      expect(container.querySelector('[role=tab][aria-selected=true]')?.textContent).toMatch(/Preview|预览/);
+      await act(async () => activity!.click());
+      expect(activity!.getAttribute('aria-expanded')).toBe('true');
+      expect(await openToolFromPicker(container, /Activity|活动/)).toBe(true);
+      expect(container.querySelectorAll('.inspector-stage')).toHaveLength(1);
+      expect(container.querySelectorAll('[role=tab]')).toHaveLength(4);
+      expect(container.querySelectorAll('.inspector-tool-page.active')).toHaveLength(1);
+      expect(await openToolFromPicker(container, /Activity|活动/)).toBe(true);
+      expect(container.querySelectorAll('[role=tab]')).toHaveLength(5);
+      const activityTabs = [...container.querySelectorAll<HTMLButtonElement>('.inspector-open-tab [role=tab]')]
+        .filter(item => /^(Activity|活动)/.test(item.textContent?.trim() ?? ''));
+      expect(activityTabs).toHaveLength(3);
+      expect(container.querySelectorAll('.inspector-tool-page.active')).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('opens the preview for the selected file, under StrictMode', async () => {
     vi.spyOn(api.sessions.fs, 'read').mockResolvedValue({
       path: 'src/main.ts',

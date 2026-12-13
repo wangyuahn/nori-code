@@ -178,6 +178,19 @@ export function registerSessionsRoutes(
   ix: IInstantiationService,
 ): void {
 
+  const managerRoute = defineRoute({
+    method: 'POST',
+    path: '/sessions/manager',
+    success: { data: sessionSchema },
+    description: 'Ensure the permanent manager conversation exists',
+    tags: ['sessions'],
+  }, async (req, reply) => {
+    const service = ix.invokeFunction(a => a.get(ISessionService));
+    if (service.ensureManager === undefined) throw new Error('Manager conversations are unavailable.');
+    reply.send(okEnvelope(await service.ensureManager(), req.id));
+  });
+  app.post(managerRoute.path, managerRoute.options, managerRoute.handler);
+
   const createRoute = defineRoute(
     {
       method: 'POST',
@@ -886,6 +899,10 @@ function sendMappedError(
     return;
   }
   if (err instanceof KimiError) {
+    if (err.code === ErrorCodes.SESSION_STATE_INVALID) {
+      reply.send(errEnvelope(ErrorCode.VALIDATION_FAILED, err.message, requestId));
+      return;
+    }
     const goalErrorCode = GOAL_ERROR_CODE_MAP[err.code];
     if (goalErrorCode !== undefined) {
       reply.send(errEnvelope(goalErrorCode, err.message, requestId));

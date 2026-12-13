@@ -97,6 +97,10 @@ function restoreAgentRecord(
     case 'context.append_message':
       agent.context.appendMessage(input.message);
       return;
+    case 'context.replace_history':
+      agent.goal.rewind(1);
+      agent.context.replaceHistory(input.messages);
+      return;
     case 'context.append_transcript_message':
       agent.context.appendTranscriptMessage(input.message);
       return;

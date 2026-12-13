@@ -18,9 +18,7 @@ const promptContext = {
 } as const;
 
 /**
- * The three bundled profiles are all main-agent profiles: every node in the
- * team tree can lead a department of its own, so they share one collaboration
- * contract (`team-engineering.md`) and differ only in tools and system prompt.
+ * The three general execution profiles share the task-agent system prompt.
  */
 const BUNDLED = ['agent', 'nori-agent', 'nori-coder'] as const;
 
@@ -31,6 +29,19 @@ describe('default agent profiles', () => {
     expect(prompt).toContain('You are Nori Code');
     expect(prompt).toContain('Available skills');
     expect(prompt).toContain('/workspace');
+  });
+
+  it('loads dedicated manager and task profiles with their intended tool boundaries', () => {
+    const manager = DEFAULT_AGENT_PROFILES['manager'];
+    const task = DEFAULT_AGENT_PROFILES['task'];
+    expect(manager?.tools).toContain('TaskSessionCreate');
+    expect(manager?.tools).not.toContain('Bash');
+    expect(manager?.systemPrompt(promptContext)).toContain('permanent point of contact');
+    expect(manager?.systemPrompt(promptContext)).toContain('Delegate all project inspection');
+    expect(manager?.systemPrompt(promptContext)).not.toContain('Discuss first');
+    expect(task?.tools).toContain('Write');
+    expect(task?.systemPrompt(promptContext)).toContain('Own the requested feature');
+    expect(task?.systemPrompt(promptContext)).toContain('Work directly by default');
   });
 
   it('keeps static instructions before dynamic prompt context', () => {
@@ -67,24 +78,23 @@ describe('default agent profiles', () => {
     }
   });
 
-  it('exposes Discuss names to every bundled profile', () => {
-    for (const name of BUNDLED) {
-      const tools = DEFAULT_AGENT_PROFILES[name]?.tools ?? [];
-      expect(tools).toContain('TeamCreate');
-      expect(tools).toContain('TeamDecide');
-      expect(tools).toContain('TeamAssign');
-      expect(tools).toContain('TeamSpeak');
-      expect(tools).toContain('TeamStatus');
-      expect(tools).toContain('SessionSearch');
-      expect(tools).toContain('SessionMount');
-      expect(tools).toContain('SessionUnmount');
-      expect(tools).toContain('SessionGraph');
-      expect(tools).not.toContain('ExitDiscussMode');
-      expect(tools).not.toContain('nori_ask_parent');
-    }
-    expect(DEFAULT_AGENT_PROFILES['nori-agent']?.systemPrompt(promptContext)).toContain('TeamDecide');
-    expect(DEFAULT_AGENT_PROFILES['nori-coder']?.systemPrompt(promptContext)).toContain('TeamAssign');
-    expect(DEFAULT_AGENT_PROFILES['agent']?.systemPrompt(promptContext)).not.toContain('nori_ask_parent');
+  it('separates manager delegation tools from task execution and legacy collaboration', () => {
+    const manager = DEFAULT_AGENT_PROFILES['manager']?.tools ?? [];
+    const task = DEFAULT_AGENT_PROFILES['task']?.tools ?? [];
+    expect(manager).toContain('TaskSessionCreate');
+    expect(manager).toContain('TaskSessionAssign');
+    expect(manager).toContain('TaskSessionStatus');
+    expect(manager).not.toContain('TeamDecide');
+    expect(manager).toContain('Write');
+    expect(manager).not.toContain('SessionSearch');
+    expect(manager).not.toContain('TeamDM');
+    expect(task).toContain('Write');
+    expect(task).toContain('TeamCreate');
+    expect(task).toContain('TeamAssign');
+    expect(task).not.toContain('TeamDecide');
+    expect(task).not.toContain('TeamSpeak');
+    expect(task).not.toContain('TeamBroadcast');
+    expect(DEFAULT_AGENT_PROFILES['task']?.systemPrompt(promptContext)).not.toContain('TeamDecide');
   });
 
   it('fails loudly when an embedded system prompt source is missing', () => {
@@ -142,56 +152,19 @@ describe('default agent profiles', () => {
     expect(agentPrompt).toContain('refuse a fixed set of well-known secret files'); // shared guard stays
   });
 
-  it('renders the main Agent as a process coordinator rather than a sole thinker', () => {
-    for (const name of BUNDLED) {
-      const prompt = DEFAULT_AGENT_PROFILES[name]?.systemPrompt(promptContext) ?? '';
-      expect(prompt).toContain("You are Nori Code's main Agent");
-      expect(prompt).toMatch(/process administrator|process coordinator|project manager/);
-      expect(prompt).toContain('not a coding agent');
-      expect(prompt).toContain('not the sole');
-      expect(prompt).toContain("user's goal");
-      expect(prompt).toContain('record consensus');
-      expect(prompt).toMatch(/deliver verified results|deliver a verified result|verified results/);
-      expect(prompt).toContain('Do not default to using Write, Edit, or Bash yourself');
-      expect(prompt).not.toContain('interactive coding agent');
-    }
+  it('keeps deprecated meeting instructions out of the task execution profile', () => {
+    const prompt = DEFAULT_AGENT_PROFILES['task']?.systemPrompt(promptContext) ?? '';
+    expect(prompt).toContain('Own the requested feature');
+    expect(prompt).toContain('Do not organize meetings');
+    expect(prompt).not.toContain('TeamDecide action=start');
+    expect(prompt).not.toContain('silent parallel work');
   });
 
-  it('renders the sync-first collaboration contract', () => {
-    for (const name of BUNDLED) {
-      const prompt = DEFAULT_AGENT_PROFILES[name]?.systemPrompt(promptContext) ?? '';
-      expect(prompt).toContain('silent parallel work');
-      expect(prompt).toContain('TeamCreate');
-      expect(prompt).toContain('SessionSearch');
-      expect(prompt).toContain('SessionGraph');
-      expect(prompt).toContain('TeamDecide action=start');
-      expect(prompt).toContain('TeamSpeak');
-      expect(prompt).toContain('TeamAssign');
-      expect(prompt).toContain('enters Code');
-      expect(prompt).toContain('TeamDecide action=continue');
-      expect(prompt).toContain('multi-round');
-      expect(prompt).not.toContain('time-limited');
-      expect(prompt).not.toContain('wrap-up reminder');
-      expect(prompt).toContain('the round continues');
-      expect(prompt).toContain('TeamDM');
-      expect(prompt).toContain('not after');
-      expect(prompt).toContain('is not a contribution');
-      expect(prompt).not.toContain('Plan mode');
-      expect(prompt).not.toContain('plan file');
-      expect(prompt).not.toContain('Swarm');
-      expect(prompt).not.toContain('DAG');
-    }
-  });
-
-  it('names the re-sync triggers and conflict handling', () => {
-    for (const name of BUNDLED) {
-      const prompt = DEFAULT_AGENT_PROFILES[name]?.systemPrompt(promptContext) ?? '';
-      expect(prompt).toContain("don't wait for a final report");
-      expect(prompt).toContain('completed`/`blocked`/`needs_decision');
-      expect(prompt).toContain('Edit tag mismatches');
-      expect(prompt).toContain('Never overwrite verified work');
-      expect(prompt).not.toContain('EnterDiscussMode');
-    }
+  it('keeps default task guidance out of deprecated meeting workflows', () => {
+    const prompt = DEFAULT_AGENT_PROFILES['agent']?.systemPrompt(promptContext) ?? '';
+    expect(prompt).toContain('Work directly by default');
+    expect(prompt).not.toContain('Complex requests require Discuss first');
+    expect(prompt).not.toContain('TeamDecide action=start');
   });
 
   it('keeps the department Chat guidance on member prompts only', () => {
@@ -203,17 +176,4 @@ describe('default agent profiles', () => {
     }
   });
 
-  it('prepends exactly one Team Engineering contract to every bundled profile', () => {
-    for (const name of BUNDLED) {
-      const prompt = DEFAULT_AGENT_PROFILES[name]?.systemPrompt(promptContext) ?? '';
-      expect(prompt).toContain('## Team Engineering');
-      expect(prompt).toContain('Be concrete and brief in every Discuss turn and every report');
-      expect(prompt).toContain('Never overwrite verified work');
-      expect(prompt).toContain('do not use Write, Edit, or Bash yourself');
-      expect(prompt.match(/## Team Engineering/g)).toHaveLength(1);
-      expect(prompt).not.toContain('EnterDiscussMode');
-      expect(prompt).not.toContain('Swarm');
-      expect(prompt).not.toContain('DAG');
-    }
-  });
 });

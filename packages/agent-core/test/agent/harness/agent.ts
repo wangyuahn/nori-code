@@ -96,6 +96,7 @@ export interface TestAgentOptions {
   readonly generate?: GenerateFn | undefined;
   readonly hookEngine?: AgentOptions['hookEngine'];
   readonly type?: AgentOptions['type'];
+  readonly managerAgent?: AgentOptions['managerAgent'];
   readonly permission?: AgentOptions['permission'];
   readonly goal?: GoalMode;
   readonly providerManager?: ProviderManager;
@@ -193,6 +194,7 @@ export class AgentTestContext {
       modelProvider: providerManager,
       subagentHost: options.subagentHost,
       type: options.type,
+      managerAgent: options.managerAgent,
       permission: options.permission,
       hookEngine: options.hookEngine,
       telemetry: options.telemetry,

@@ -70,6 +70,7 @@ export interface AgentRecordEvents {
   'micro_compaction.apply': { cutoff: number };
 
   'context.append_message': { message: ContextMessage };
+  'context.replace_history': { messages: readonly ContextMessage[] };
   /**
    * Human-visible transcript event for a harness injection which must not be
    * retained in the model context (for example a per-step tail reminder).

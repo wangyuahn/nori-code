@@ -5,13 +5,14 @@ import { Icon } from './Icon';
 
 interface ProjectFolderPickerProps {
   open: boolean;
+  purpose?: 'project' | 'create';
   /** Folders already used by sessions. Shown as one-click choices before browsing. */
   projects?: readonly string[];
   onSelect: (path: string) => void;
   onClose: () => void;
 }
 
-export function ProjectFolderPicker({ open, projects = [], onSelect, onClose }: ProjectFolderPickerProps) {
+export function ProjectFolderPicker({ open, purpose = 'create', projects = [], onSelect, onClose }: ProjectFolderPickerProps) {
   const { tr } = useI18n();
   const [home, setHome] = useState<WorkspaceFolderHomeResponse | null>(null);
   const [browse, setBrowse] = useState<WorkspaceFolderBrowseResponse | null>(null);
@@ -60,7 +61,7 @@ export function ProjectFolderPicker({ open, projects = [], onSelect, onClose }: 
   return <div className="folder-picker-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="folder-picker" role="dialog" aria-modal="true" aria-labelledby="folder-picker-title">
       <header className="folder-picker-header">
-        <div><span className="eyebrow">{tr('New conversation', '新建对话')}</span><h2 id="folder-picker-title">{tr('Choose a project folder', '选择项目文件夹')}</h2></div>
+        <div><span className="eyebrow">{purpose === 'create' ? tr('New conversation', '新建对话') : tr('Main conversation', '主对话')}</span><h2 id="folder-picker-title">{tr('Choose a project folder', '选择项目文件夹')}</h2></div>
         <button className="folder-picker-icon-btn" onClick={onClose} aria-label={tr('Close', '关闭')}>×</button>
       </header>
 

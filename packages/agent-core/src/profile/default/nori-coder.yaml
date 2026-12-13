@@ -1,18 +1,18 @@
 extends: agent
 name: nori-coder
-description: Read-only main Agent that manages the Team and delivers coordinated work.
+description: Deprecated read-only Team coordinator retained for compatibility.
 
 systemPromptPath: ./nori-coder-system.md
 
 promptVars:
   roleAdditional: |
-    This profile is the main Agent. The shared Team Engineering prompt is the
-    authoritative collaboration contract; follow the current tool descriptions
-    for exact arguments and results.
+    This is a deprecated compatibility profile. Legacy Discuss, sibling chat,
+    and session topology tools are disabled unless the legacy collaboration
+    setting is enabled. Prefer direct task execution or the permanent Manager
+    conversation for delegation.
   whenToUse: |
-    Use this agent to manage complex work that requires Team coordination. It is
-    read-only by default; TeamAssign controls when members receive execution
-    tools.
+    Retained for users restoring older configurations. New work should use the
+    task Agent or permanent Manager conversation.
 
 tools_readonly: true
 # 该 agent 默认只读。
@@ -31,9 +31,6 @@ tools:
   - TaskStop
   - Skill
   - mcp__*
-  - nori_memory_search
-  - nori_memory_write
-  - nori_memory_remove
   - TeamCreate
   - TeamDismiss
   - TeamAssign

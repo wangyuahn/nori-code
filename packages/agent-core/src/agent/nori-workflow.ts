@@ -2,11 +2,7 @@ export interface NoriWorkflowConfig {
   readonly reviewSuggestionThreshold: number;
   readonly reviewRequiredThreshold: number;
   readonly maxReviewGateContinuations: number;
-  readonly memorySearchRequired?: boolean;
   readonly bugHuntDelegationRequired?: boolean;
-  readonly requireAnalysisNote?: boolean;
-  readonly requireDecisionNote?: boolean;
-  readonly requireReviewNote?: boolean;
 }
 
 export interface NoriReviewActivity {
@@ -20,8 +16,6 @@ export interface NoriReviewActivity {
 }
 
 export interface NoriWorkflowActivity extends NoriReviewActivity {
-  readonly memorySearchCount: number;
-  readonly memoryWriteCount: number;
   readonly userPromptText: string;
 }
 
@@ -33,7 +27,7 @@ export interface NoriReviewGateDecision {
   readonly reason: string;
 }
 
-export type NoriWorkflowGateKind = 'bug_hunt_delegation' | 'memory_search' | 'review';
+export type NoriWorkflowGateKind = 'bug_hunt_delegation' | 'review';
 
 export interface NoriWorkflowGateDecision {
   readonly kind: NoriWorkflowGateKind;
@@ -48,7 +42,7 @@ export const DEFAULT_NORI_WORKFLOW_CONFIG: NoriWorkflowConfig = {
   reviewSuggestionThreshold: 4,
   reviewRequiredThreshold: 7,
   maxReviewGateContinuations: 2,
-  bugHuntDelegationRequired: true,
+  bugHuntDelegationRequired: false,
 };
 
 export function resolveNoriWorkflowConfig(
@@ -60,7 +54,6 @@ export function resolveNoriWorkflowConfig(
   const review = asRecord(workflow?.['review']);
   const reviewGate = asRecord(workflow?.['review_gate']);
   const topReview = asRecord(noriConfig['review']);
-  const rules = asRecord(noriConfig['rules']);
 
   return {
     reviewSuggestionThreshold: clampScore(
@@ -92,17 +85,9 @@ export function resolveNoriWorkflowConfig(
       1,
       5,
     ),
-    memorySearchRequired:
-      booleanValue(workflow?.['memory_search_required']) ??
-      booleanValue(workflow?.['require_memory_search']) ??
-      hasWorkflowToolStep(noriConfig, 'implement', 'nori_memory_search') ??
-      hasEnforcedRule(rules?.['definitions'], 'search_before_code'),
     bugHuntDelegationRequired:
       booleanValue(workflow?.['bug_hunt_delegation_required']) ??
       DEFAULT_NORI_WORKFLOW_CONFIG.bugHuntDelegationRequired,
-    requireAnalysisNote: booleanValue(rules?.['require_analysis_note']),
-    requireDecisionNote: booleanValue(rules?.['require_decision_note']),
-    requireReviewNote: booleanValue(rules?.['require_pattern_note']),
   };
 }
 
@@ -113,7 +98,7 @@ export function decideNoriWorkflowGate(
   if (config === undefined) return undefined;
 
   if (
-    (config.bugHuntDelegationRequired ?? true) &&
+    config.bugHuntDelegationRequired === true &&
     hasNoriBugHuntIntent(activity.userPromptText) &&
     activity.delegationCount <= 0
   ) {
@@ -123,20 +108,6 @@ export function decideNoriWorkflowGate(
       mode: 'required',
       requiredTool: 'TeamAssign',
       reason: 'the user asked for bug hunting, failure diagnosis, review, or broad problem finding',
-    };
-  }
-
-  if (
-    config.memorySearchRequired === true &&
-    hasImplementationActivity(activity) &&
-    activity.memorySearchCount <= 0
-  ) {
-    return {
-      kind: 'memory_search',
-      phase: 'plan',
-      mode: 'required',
-      requiredTool: 'nori_memory_search',
-      reason: 'configured workflow requires memory retrieval before implementation work',
     };
   }
 
@@ -214,39 +185,6 @@ function hasImplementationActivity(activity: NoriReviewActivity): boolean {
     activity.filesModified > 0 ||
     activity.delegationCount > 0
   );
-}
-
-function hasWorkflowToolStep(
-  noriConfig: Record<string, unknown>,
-  phaseName: string,
-  handlerName: string,
-): boolean | undefined {
-  const phases = noriConfig['phases'];
-  if (!Array.isArray(phases)) return undefined;
-  for (const phase of phases) {
-    const phaseRecord = asRecord(phase);
-    if (phaseRecord?.['name'] !== phaseName) continue;
-    if (stepsIncludeHandler(phaseRecord['steps'], handlerName)) return true;
-  }
-  return undefined;
-}
-
-function stepsIncludeHandler(steps: unknown, handlerName: string): boolean {
-  if (!Array.isArray(steps)) return false;
-  return steps.some((step) => {
-    const stepRecord = asRecord(step);
-    return stepRecord?.['handler'] === handlerName || stepRecord?.['command'] === handlerName;
-  });
-}
-
-function hasEnforcedRule(rawDefinitions: unknown, ruleName: string): boolean | undefined {
-  if (!Array.isArray(rawDefinitions)) return undefined;
-  for (const rule of rawDefinitions) {
-    const record = asRecord(rule);
-    if (record?.['name'] !== ruleName) continue;
-    return booleanValue(record['enforced']) ?? true;
-  }
-  return undefined;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

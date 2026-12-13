@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -133,16 +130,22 @@ describe('ProjectFolderPicker', () => {
   });
 });
 
-describe('new session entry', () => {
-  it('opens the in-app folder picker before any session exists', () => {
-    const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../src/App.tsx'), 'utf8');
-    const start = source.indexOf('const startNewConversation = () => {');
-    const end = source.indexOf('const handleSendMessage', start);
-    const body = source.slice(start, end);
-    expect(body).toContain('setPendingCreateSession(true)');
-    expect(body).toContain('setFolderPickerOpen(true)');
-    expect(body).not.toContain('createTopLevelSession');
-    expect(body).not.toContain('selectProjectDirectory');
-    expect(source).toContain('projects={projectFolders(sessions)}');
+describe('project selection without existing sessions', () => {
+  it.each([['project', '主对话'], ['create', '新建对话']] as const)('waits for explicit confirmation in %s mode', async (purpose, label) => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    const onSelect = vi.fn();
+    await act(async () => {
+      root.render(createElement(I18nProvider, null, createElement(ProjectFolderPicker, {
+        open: true, purpose, projects: [], onSelect, onClose: vi.fn(),
+      })));
+    });
+    expect(container.querySelector('.folder-picker-header .eyebrow')?.textContent).toBe(label);
+    await act(async () => container.querySelector<HTMLButtonElement>('.folder-picker-row')!.click());
+    expect(onSelect).not.toHaveBeenCalled();
+    container.querySelector<HTMLButtonElement>('.folder-picker-footer .primary')!.click();
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('/home/dev/docs');
+    await act(async () => root.unmount());
   });
 });

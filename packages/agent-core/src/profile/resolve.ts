@@ -1,5 +1,4 @@
 import { renderPrompt } from '../utils/render-prompt';
-import TEAM_ENGINEERING_PROMPT from './default/team-engineering.md?raw';
 import type {
   RawAgentProfile,
   ResolvedAgentProfile,
@@ -114,20 +113,13 @@ function toResolvedProfile(merged: MergedAgentProfile): ResolvedAgentProfile {
  * The runtime SystemPromptContext is mapped to the template variables
  * (KIMI_OS, KIMI_AGENTS_MD, ...) at render time.
  *
- * Every agent — the root lead and every team member, at any depth — runs the
- * same Team Engineering operating rules, because every node can lead a
- * department of its own.
+ * Each profile owns its instructions, including any delegation policy.
  */
 function createSystemPromptRenderer(merged: MergedAgentProfile): SystemPromptRenderer {
   return (context: SystemPromptContext): string => {
     const vars = buildTemplateVars(context, merged.promptVars, merged.tools);
     try {
-      return [
-        renderPrompt(TEAM_ENGINEERING_PROMPT, vars).trim(),
-        renderPrompt(merged.systemPromptTemplate, vars),
-      ]
-        .filter(Boolean)
-        .join('\n\n');
+      return renderPrompt(merged.systemPromptTemplate, vars);
     } catch (error) {
       throw new Error(
         `Failed to render system prompt for agent profile "${merged.name}": ${
@@ -169,7 +161,6 @@ function buildTemplateVars(
 
     // NORI: 新增模板变量
     KIMI_NORI_PHASE: context.noriPhase ?? '',
-    KIMI_NORI_VAULT_PATH: context.noriVaultPath ?? '',
     KIMI_NORI_TOOL_HINTS: context.noriToolHints ?? '',
   };
 }

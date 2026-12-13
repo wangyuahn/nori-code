@@ -100,7 +100,7 @@ export function useFilesystem(sessionId: string | null, projectPath?: string) {
       setError(toErrorMessage(error));
       return [];
     }
-  }, [sessionId]);
+  }, [sessionId, projectKey]);
 
   const readFile = useCallback(async (path: string): Promise<FsReadResponse | null> => {
     if (!sessionId) return null;
@@ -112,7 +112,7 @@ export function useFilesystem(sessionId: string | null, projectPath?: string) {
       setError(toErrorMessage(error));
       return null;
     }
-  }, [sessionId]);
+  }, [sessionId, projectKey]);
 
   return { error, branch, gitStatus, gitError, gitLoading, gitStatuses, refreshGitStatus, readDir, readFile };
 }

@@ -31,6 +31,7 @@ type SummaryTokenUsage = NonNullable<SummaryUsage['total']>;
 
 interface MainWireSummary {
   readonly usage?: SummaryUsage | undefined;
+  readonly usageByDay?: Readonly<Record<string, Readonly<Record<string, SummaryTokenUsage>>>> | undefined;
   readonly messageCount: number;
   readonly model?: string | undefined;
 }
@@ -182,6 +183,25 @@ export class SessionStore {
       archived: true,
       updatedAt: now,
     };
+    await writeFile(statePath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8');
+    return this.summaryFromDir(id, entry.sessionDir, entry.workDir);
+  }
+
+  async unarchive(id: string): Promise<SessionSummary> {
+    const entry = await this.findExistingSessionEntry(id);
+    const statePath = join(entry.sessionDir, 'state.json');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(statePath, 'utf-8')) as unknown;
+    } catch (error) {
+      throw new KimiError(ErrorCodes.SESSION_STATE_NOT_FOUND, `Session "${id}" state.json was not found`, {
+        cause: error,
+      });
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new KimiError(ErrorCodes.SESSION_STATE_INVALID, `Session "${id}" state.json is invalid`);
+    }
+    const next = { ...(parsed as Record<string, unknown>), archived: false };
     await writeFile(statePath, `${JSON.stringify(next, null, 2)}\n`, 'utf-8');
     return this.summaryFromDir(id, entry.sessionDir, entry.workDir);
   }
@@ -372,6 +392,7 @@ export class SessionStore {
       lastPrompt: state?.lastPrompt,
       metadata: metadataFromState(state),
       usage: mainWireSummary.usage,
+      usageByDay: mainWireSummary.usageByDay,
       messageCount: mainWireSummary.messageCount,
       model: mainWireSummary.model,
     };
@@ -401,6 +422,7 @@ export class SessionStore {
 async function summarizeMainWire(wirePath: string): Promise<MainWireSummary> {
   const persistence = new FileSystemAgentRecordPersistence(wirePath);
   const byModel: Record<string, SummaryTokenUsage> = {};
+  const usageByDay: Record<string, Record<string, SummaryTokenUsage>> = {};
   let total: SummaryTokenUsage | undefined;
   let promptCount = 0;
   let contextUserCount = 0;
@@ -418,6 +440,15 @@ async function summarizeMainWire(wirePath: string): Promise<MainWireSummary> {
           byModel[rawModel] = byModel[rawModel] === undefined
             ? usage
             : addTokenUsage(byModel[rawModel], usage);
+          const day = typeof record.time === 'number' && Number.isFinite(record.time)
+            ? localUsageDayKey(record.time)
+            : undefined;
+          if (day) {
+            const dayModels = usageByDay[day] ?? (usageByDay[day] = {});
+            dayModels[rawModel] = dayModels[rawModel] === undefined
+              ? usage
+              : addTokenUsage(dayModels[rawModel]!, usage);
+          }
         }
         continue;
       }
@@ -442,10 +473,19 @@ async function summarizeMainWire(wirePath: string): Promise<MainWireSummary> {
             ...(Object.keys(byModel).length === 0 ? {} : { byModel }),
             total,
           },
+          ...(Object.keys(usageByDay).length === 0 ? {} : { usageByDay }),
         }),
     messageCount: Math.max(promptCount, contextUserCount),
     model: mostUsedKnownModel(byModel) ?? configuredModel,
   };
+}
+
+function localUsageDayKey(timestamp: number): string {
+  const date = new Date(timestamp);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function isRealUserPrompt(record: AgentRecord): boolean {

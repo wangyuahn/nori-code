@@ -27,6 +27,11 @@ export * from './types';
 /** Foreground timeout (seconds) for a user-initiated `!` shell command. */
 const SHELL_FOREGROUND_TIMEOUT_S = 2 * 60;
 
+const DEPRECATED_COLLABORATION_TOOLS = new Set([
+  'TeamChat', 'TeamDiscussInvite', 'TeamDiscussKick', 'TeamDecide', 'TeamSpeak',
+  'TeamBroadcast', 'SessionMount', 'SessionUnmount', 'SessionGraph',
+]);
+
 interface McpToolEntry {
   readonly tool: ExecutableTool;
   readonly serverName: string;
@@ -53,21 +58,6 @@ export class ToolManager {
     this.attachMcpTools();
     if (agent.config.hasProvider) {
       this.initializeBuiltinTools();
-    } else {
-      // Register nori tools even without a provider — they don't depend on LLM.
-      this.registerNoriTools();
-    }
-  }
-
-  /** Register nori tools unconditionally, also called from initializeBuiltinTools. */
-  private registerNoriTools(): void {
-    if (this.agent.obsidianMemory) {
-      const memSearch = new b.NoriMemorySearchTool(this.agent.obsidianMemory) as any;
-      const memWrite = new b.NoriMemoryWriteTool(this.agent.obsidianMemory) as any;
-      const memRemove = new b.NoriMemoryRemoveTool(this.agent.obsidianMemory) as any;
-      this.builtinTools.set(memSearch.name, memSearch);
-      this.builtinTools.set(memWrite.name, memWrite);
-      this.builtinTools.set(memRemove.name, memRemove);
     }
   }
 
@@ -418,6 +408,7 @@ export class ToolManager {
   }
 
   setActiveTools(names: readonly string[]): void {
+    names = names.filter(name => this.isToolAvailable(name));
     this.agent.records.logRecord({
       type: 'tools.set_active_tools',
       names,
@@ -426,6 +417,14 @@ export class ToolManager {
     // builtin/user tool names. The split keeps every caller on one string[].
     this.enabledTools = new Set(names.filter((name) => !isMcpToolName(name) && name !== CONTEXT_INJECTION_TOOL_NAME));
     this.mcpAccessPatterns = names.filter((name) => isMcpToolName(name));
+  }
+
+  private isToolAvailable(name: string): boolean {
+    if (this.agent.experimentalFlags?.enabled('legacy_collaboration') === false && DEPRECATED_COLLABORATION_TOOLS.has(name)) return false;
+    if (this.agent.managerAgent) {
+      return ['ManagerContext', 'TaskSessionCreate', 'TaskSessionAssign', 'TaskSessionStatus', 'TaskSessionDescription', 'Read', 'Write', 'Edit', 'Grep', 'Glob', 'AskUserQuestion', 'TodoList'].includes(name);
+    }
+    return (this.agent.taskAgent || name !== 'ManagerContext') && !name.startsWith('TaskSession');
   }
 
   /**
@@ -531,6 +530,11 @@ export class ToolManager {
         this.agent.cron && new b.CronDeleteTool(this.agent.cron),
         this.agent.skills?.registry.listInvocableSkills().length &&
           new b.SkillTool(this.agent),
+        (this.agent.managerAgent || this.agent.taskAgent) && new b.ManagerContextTool(this.agent.context),
+        this.agent.subagentHost && new b.TaskSessionCreateTool(this.agent.subagentHost),
+        this.agent.subagentHost && new b.TaskSessionAssignTool(this.agent.subagentHost),
+        this.agent.subagentHost && new b.TaskSessionStatusTool(this.agent.subagentHost),
+        this.agent.subagentHost && new b.TaskSessionDescriptionTool(this.agent.subagentHost),
         this.agent.subagentHost && new b.TeamCreateTool(this.agent.subagentHost),
         this.agent.subagentHost && new b.TeamDismissTool(this.agent.subagentHost),
         this.agent.subagentHost && new b.TeamUpdateTool(this.agent.subagentHost),
@@ -550,19 +554,10 @@ export class ToolManager {
         new b.WebSearchTool(toolServices?.webSearcher),
         toolServices?.urlFetcher && new b.FetchURLTool(toolServices.urlFetcher),
         toolServices?.browser && new b.BrowserTool(toolServices.browser, modelCapabilities.image_in),
-        // Nori tools - registered when the corresponding providers are injected.
-        this.agent.obsidianMemory &&
-          new b.NoriMemorySearchTool(this.agent.obsidianMemory),
-        this.agent.obsidianMemory &&
-          new b.NoriMemoryWriteTool(this.agent.obsidianMemory),
-        this.agent.obsidianMemory &&
-          new b.NoriMemoryRemoveTool(this.agent.obsidianMemory),
       ]
         .filter((tool) => !!tool)
         .map((tool) => [tool.name, tool] as const),
     );
-    // Always re-register nori tools after rebuilding — they don't depend on providers.
-    this.registerNoriTools();
   }
 
   refreshBuiltinTools(): void {
@@ -632,7 +627,7 @@ export class ToolManager {
   }
 
   get loopTools(): readonly ExecutableTool[] {
-    if (this.loopToolsOverride !== undefined) return this.loopToolsOverride;
+    if (this.loopToolsOverride !== undefined) return this.loopToolsOverride.filter(tool => this.isToolAvailable(tool.name));
     const mcpNames = [...this.mcpTools.keys()].filter((name) => this.isMcpToolEnabled(name));
     // Mutation goal tools are only offered to the model while a goal exists.
     const hideGoalMutationTools = this.agent.goal.getGoal().goal === null;
@@ -641,6 +636,7 @@ export class ToolManager {
       .filter(
         (name) =>
           name !== CONTEXT_INJECTION_TOOL_NAME
+          && this.isToolAvailable(name)
           && !(hideGoalMutationTools && (name === 'SetGoalBudget' || name === 'UpdateGoal')),
       )
       .map(

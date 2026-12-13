@@ -71,7 +71,29 @@ export function applyThemeMode(mode: ThemeMode, persist = true): void {
   applyThemeColor(loadThemeColor(), false);
 }
 
+export const capsuleDefaults = { user: '#9299a3', manager: '#438df5', task: '#30b87d' };
+export type CapsuleRole = keyof typeof capsuleDefaults;
+
+export function loadCapsules() {
+  const colors = { ...capsuleDefaults };
+  try {
+    for (const role of Object.keys(colors) as CapsuleRole[]) {
+      const value = localStorage.getItem(`nori-capsule-${role}`);
+      if (value && isHexColor(value)) colors[role] = value;
+    }
+  } catch { /* Storage may be disabled. */ }
+  return colors;
+}
+
+export function applyCapsules(colors: typeof capsuleDefaults, persist = true) {
+  for (const role of Object.keys(colors) as CapsuleRole[]) {
+    document.documentElement.style.setProperty(`--capsule-${role}`, colors[role]);
+    if (persist) try { localStorage.setItem(`nori-capsule-${role}`, colors[role]); } catch { /* Session only. */ }
+  }
+}
+
 export function initializeTheme(): void {
+  applyCapsules(loadCapsules(), false);
   applyThemeMode(loadThemeMode(), false);
   applyThemeColor(loadThemeColor(), false);
   applyUiScale(loadUiScale(), false);

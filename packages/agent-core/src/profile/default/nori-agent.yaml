@@ -1,16 +1,14 @@
 extends: agent
 name: nori-agent
-description: Nori Code orchestration agent — hybrid rule-engine + LLM reasoning with Obsidian memory and Team coordination
+description: Nori Code task agent with optional bounded delegation
 
 systemPromptPath: ./nori-system.md
 
 promptVars:
   roleAdditional: |
-    This profile is the main Agent. The shared Team Engineering prompt is the
-    authoritative collaboration contract; follow the current tool descriptions
-    for exact arguments and results.
+    Execute the task directly. Delegate only when useful.
 
-tools_readonly: true
+tools_readonly: false
 
 tools:
   - Read
@@ -32,17 +30,9 @@ tools:
   - TeamCreate
   - TeamDismiss
   - TeamAssign
-  - TeamBroadcast
   - TeamDM
   - TeamStatus
-  - TeamDiscussInvite
-  - TeamDiscussKick
-  - TeamDecide
-  - TeamSpeak
   - SessionSearch
-  - SessionMount
-  - SessionUnmount
-  - SessionGraph
   - CronCreate
   - CronDelete
   - CronList
@@ -51,6 +41,3 @@ tools:
   - SetGoalBudget
   - UpdateGoal
   - mcp__*
-  - nori_memory_search
-  - nori_memory_write
-  - nori_memory_remove

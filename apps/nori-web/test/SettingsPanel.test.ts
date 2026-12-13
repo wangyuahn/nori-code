@@ -79,102 +79,6 @@ describe('SettingsPanel Loop / Goal settings', () => {
   });
 });
 
-describe('SettingsPanel Memory settings', () => {
-  it('loads the independent Memory provider and masked key state', async () => {
-    const { container } = await renderSettings({
-      memory: {
-        vector_enabled: true,
-        provider_type: 'openai_responses',
-        base_url: 'https://memory.example.test/v1',
-        model: 'embed-model',
-        has_api_key: true,
-      },
-    });
-
-    expect(memoryToggle(container).checked).toBe(true);
-    expect(memoryInput<HTMLSelectElement>(container, 'Memory API format').value).toBe('openai_responses');
-    expect(memoryInput<HTMLInputElement>(container, 'Memory Base URL').value).toBe('https://memory.example.test/v1');
-    expect(memoryInput<HTMLInputElement>(container, 'Embedding model').value).toBe('embed-model');
-    expect(memoryInput<HTMLInputElement>(container, 'Memory API Key').value).toBe('••••••••');
-    expect(container.querySelector('.memory-mode')?.textContent).toBe('Vector + full text + links');
-  });
-
-  it('enables the Memory connection controls when vector search is toggled on', async () => {
-    const { container } = await renderSettings({ memory: { vector_enabled: false } });
-    const baseUrl = memoryInput<HTMLInputElement>(container, 'Memory Base URL');
-    expect(baseUrl.disabled).toBe(true);
-
-    await act(async () => { memoryToggle(container).click(); });
-
-    expect(memoryToggle(container).checked).toBe(true);
-    expect(baseUrl.disabled).toBe(false);
-    expect(container.querySelector('.memory-mode')?.textContent).toBe('Vector + full text + links');
-  });
-
-  it('blocks saving enabled vector search until URL, model, and key are configured', async () => {
-    const updateConfig = vi.mocked(api.updateConfig);
-    const { container } = await renderSettings({ memory: { vector_enabled: false, has_api_key: false } });
-
-    await act(async () => { memoryToggle(container).click(); });
-    await act(async () => { saveButton(container).click(); });
-
-    expect(updateConfig).not.toHaveBeenCalled();
-    const message = container.querySelector('.settings-save-status.error')?.textContent ?? '';
-    expect(message).toContain('valid Base URL');
-    expect(message).toContain('embedding model');
-    expect(message).toContain('API Key');
-  });
-
-  it('saves the Memory patch and sends a replacement key only when entered', async () => {
-    const updateConfig = vi.mocked(api.updateConfig);
-    const { container } = await renderSettings({
-      memory: {
-        vector_enabled: true,
-        provider_type: 'openai',
-        base_url: 'https://memory.example.test/v1',
-        model: 'embed-old',
-        has_api_key: true,
-      },
-    });
-    const model = memoryInput<HTMLInputElement>(container, 'Embedding model');
-    const key = memoryInput<HTMLInputElement>(container, 'Memory API Key');
-
-    await act(async () => {
-      saveButton(container).click();
-      await Promise.resolve();
-    });
-    await vi.waitFor(() => { expect(saveButton(container).disabled).toBe(false); });
-    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
-      memory: {
-        vector_enabled: true,
-        provider_type: 'openai',
-        base_url: 'https://memory.example.test/v1',
-        model: 'embed-old',
-      },
-    }));
-    updateConfig.mockClear();
-
-    await enterValue(model, 'embed-new');
-    await act(async () => { key.focus(); });
-    await enterValue(key, 'memory-secret');
-    await act(async () => {
-      saveButton(container).click();
-      await Promise.resolve();
-    });
-
-    await vi.waitFor(() => { expect(updateConfig).toHaveBeenCalled(); });
-    expect(updateConfig).toHaveBeenCalledWith(expect.objectContaining({
-      memory: {
-        vector_enabled: true,
-        provider_type: 'openai',
-        base_url: 'https://memory.example.test/v1',
-        model: 'embed-new',
-        api_key: 'memory-secret',
-      },
-    }));
-  });
-});
-
 describe('SettingsPanel provider separation', () => {
   it('keeps provider controls out of preferences and uses a settings-only save action', async () => {
     const { container } = await renderSettings({});
@@ -187,9 +91,8 @@ describe('SettingsPanel provider separation', () => {
 });
 
 describe('AccountCenter', () => {
-  it('keeps preferences and durable memory in one personal center', async () => {
+  it('offers settings, models and usage without a vault or embedding connection', async () => {
     vi.spyOn(api, 'getConfig').mockResolvedValue({});
-    const listNotes = vi.spyOn(api.vault, 'list').mockResolvedValue([]);
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -202,19 +105,11 @@ describe('AccountCenter', () => {
       expect(container.querySelector('.account-tabs button.active')?.textContent).toContain('Preferences');
     });
 
-    const memoryButton = Array.from(container.querySelectorAll<HTMLButtonElement>('.account-tabs button'))
-      .find(button => button.textContent?.includes('Memory'));
-    await act(async () => {
-      memoryButton?.click();
-      await Promise.resolve();
-    });
-
-    await vi.waitFor(() => {
-      expect(listNotes).toHaveBeenCalled();
-      expect(container.querySelector<HTMLInputElement>('.vault-browser input')?.placeholder).toBe('Search notes...');
-    });
-    expect(memoryButton?.classList.contains('active')).toBe(true);
-    expect(container.querySelector('[aria-label="Memory view"]')).not.toBeNull();
+    expect(container.textContent).not.toMatch(/Memory|embedding|vault/i);
+    expect(container.querySelectorAll('input[type=color]').length).toBeGreaterThanOrEqual(4);
+    const usage = Array.from(container.querySelectorAll<HTMLButtonElement>('.account-tabs button')).find(b => b.textContent === 'Usage');
+    await act(async () => { usage?.click(); });
+    expect(container.textContent).toContain('Tokens');
   });
 });
 
@@ -229,16 +124,6 @@ async function renderSettings(config: ConfigResponse) {
   });
   await vi.waitFor(() => { expect(saveButton(container).disabled).toBe(false); });
   return { container };
-}
-
-function memoryToggle(container: HTMLElement) {
-  return memoryInput<HTMLInputElement>(container, 'Enable vector search');
-}
-
-function memoryInput<T extends HTMLInputElement | HTMLSelectElement>(container: HTMLElement, label: string): T {
-  const input = container.querySelector<T>(`[aria-label="${label}"]`);
-  if (!input) throw new Error(`Missing Memory control: ${label}`);
-  return input;
 }
 
 function saveButton(container: HTMLElement) {

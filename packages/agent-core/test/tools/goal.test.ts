@@ -318,38 +318,6 @@ describe('UpdateGoalTool', () => {
     expect(reminders[0]?.content).not.toContain('nori_memory_remove');
   });
 
-  it('`complete` reminds the model to optionally clean memory when memory tools are active', async () => {
-    const store = makeStore();
-    const reminders: Array<{ readonly content: string; readonly origin: unknown }> = [];
-    await store.createGoal({ objective: 'work' });
-    const agent = Object.assign({}, agentWithContext(store, reminders), {
-      obsidianMemory: { removeNote: async () => false },
-      tools: {
-        data: () => [{ name: 'nori_memory_remove', active: true }],
-      },
-    }) as unknown as Agent;
-    const result = await executeTool(new UpdateGoalTool(agent), ctx({ status: 'complete' }));
-    expect(result.stopTurn).toBe(true);
-    expect(reminders).toHaveLength(1);
-    expect(reminders[0]?.origin).toEqual({ kind: 'system_trigger', name: 'goal_completion' });
-    expect(reminders[0]?.content).toContain('nori_memory_remove');
-    expect(reminders[0]?.content).toContain('skip memory tools entirely');
-  });
-
-  it('`complete` omits memory cleanup when nori_memory_remove is inactive', async () => {
-    const store = makeStore();
-    const reminders: Array<{ readonly content: string; readonly origin: unknown }> = [];
-    await store.createGoal({ objective: 'work' });
-    const agent = Object.assign({}, agentWithContext(store, reminders), {
-      obsidianMemory: { removeNote: async () => false },
-      tools: {
-        data: () => [{ name: 'nori_memory_remove', active: false }],
-      },
-    }) as unknown as Agent;
-    await executeTool(new UpdateGoalTool(agent), ctx({ status: 'complete' }));
-    expect(reminders[0]?.content).not.toContain('nori_memory_remove');
-  });
-
   it('`blocked` marks the goal blocked (resumable) and asks for a blocker reason', async () => {
     const store = makeStore();
     const reminders: Array<{ readonly content: string; readonly origin: unknown }> = [];

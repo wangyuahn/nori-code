@@ -27,7 +27,6 @@ import { registerLspRoutes } from './lsp';
 import { registerToolsRoutes } from './tools';
 import { registerWorkspaceFsRoutes } from './workspaceFs';
 import { registerWorkspacesRoutes } from './workspaces';
-import { registerVaultRoutes } from './vault';
 import { registerPhaseRoute } from './phase';
 import { registerBrowserRoutes } from './browser';
 import { registerChatRoutes } from './chat';
@@ -136,7 +135,6 @@ export async function registerApiV1Routes(
     );
 
     // Nori API routes
-    registerVaultRoutes(apiV1 as unknown as Parameters<typeof registerVaultRoutes>[0], ix);
     registerPhaseRoute(apiV1 as unknown as Parameters<typeof registerPhaseRoute>[0], ix);
     registerBrowserRoutes(apiV1 as unknown as Parameters<typeof registerBrowserRoutes>[0], ix);
     registerCronRoutes(apiV1 as unknown as Parameters<typeof registerCronRoutes>[0], ix);
