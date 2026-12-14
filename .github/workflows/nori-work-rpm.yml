@@ -1,0 +1,86 @@
+name: Nori Work RPM
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/nori-work-rpm.yml
+  workflow_dispatch:
+    inputs:
+      retention-days:
+        description: 'Artifact retention in days'
+        required: false
+        type: number
+        default: 5
+
+permissions:
+  contents: read
+
+jobs:
+  build-rpm:
+    name: Build Nori Work RPM (x86_64)
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install RPM build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y rpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Nori web assets
+        run: pnpm --filter @nori-code/nori-web run build
+
+      - name: Build desktop runtime
+        run: |
+          pnpm --filter @nori-code/nori-work run check:brand
+          pnpm --filter @nori-code/nori-work run build
+
+      - name: Package RPM
+        run: >-
+          pnpm --filter @nori-code/nori-work exec electron-builder
+          --config electron-builder.config.cjs
+          --linux rpm --x64 --publish=never
+          -c.rpm.packageName=nori-work
+          -c.rpm.afterInstall=build/deb-after-install.sh
+
+      - name: Verify packaged runtime
+        run: pnpm --filter @nori-code/nori-work run test:packaged-runtime
+
+      - name: Verify RPM metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          rpm_files=(apps/nori-desktop/dist-app/Nori-Work-*-x86_64.rpm)
+          test "${#rpm_files[@]}" -eq 1
+          rpm_file="${rpm_files[0]}"
+          expected_version="$(node -p "require('./apps/nori-desktop/package.json').version")"
+          test -s "$rpm_file"
+          metadata="$(rpm -qp --qf '%{NAME} %{VERSION} %{ARCH}' "$rpm_file")"
+          test "$metadata" = "nori-work $expected_version x86_64"
+          rpm -qpl "$rpm_file" | grep -Fx '/opt/NoriWork/nori-work'
+          rpm -qpl "$rpm_file" | grep -Fx '/usr/share/applications/nori-work.desktop'
+          rpm -K "$rpm_file"
+
+      - name: Upload RPM
+        uses: actions/upload-artifact@v7
+        with:
+          name: nori-work-linux-x86_64-rpm
+          retention-days: ${{ inputs.retention-days || 5 }}
+          path: apps/nori-desktop/dist-app/Nori-Work-*-x86_64.rpm
+          if-no-files-found: error
