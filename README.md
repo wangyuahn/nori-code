@@ -1,5 +1,5 @@
 # Nori Code / Nori Work
-
+# This project has been abandoned, please go to https://github.com/wangyuahn/nori
 Nori is a coding-agent workspace forked from [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code) (MIT). Nori Code is the terminal CLI/TUI; Nori Work is the web and Electron workspace. Nori Work is organized around a permanent **Manager** conversation that delegates work to durable task conversations and follows their progress.
 
 [中文说明](README.zh-CN.md)
