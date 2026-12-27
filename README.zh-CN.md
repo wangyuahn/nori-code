@@ -1,4 +1,5 @@
 # Nori Code / Nori Work
+# 此项目已废弃，请转到https://github.com/wangyuahn/nori
 
 Nori 是一个从 [Kimi Code CLI](https://github.com/MoonshotAI/kimi-code)（MIT）fork 出来的编程 Agent 工作区。Nori Code 是终端 CLI/TUI；Nori Work 是 Web 和 Electron 工作区。Nori Work 以一个固定的 **Manager 主会话**为入口：用户告诉 Manager 要做什么，由它创建或恢复任务会话并跟进进展。
 
